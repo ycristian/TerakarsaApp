@@ -4,7 +4,7 @@ Pembungkus **WebView layar penuh** untuk halaman TV CCTV `/cctv-tv/` (Prompt 98)
 dan logika CCTV ada di web; app hanya menyimpan identitas TV, memilih alamat server, dan
 menyediakan menu tombol Back.
 
-- Package id `id.terakarsa.tv` · nama "Terakarsa CCTV" · versi 1.0 (versionCode 1)
+- Package id `id.terakarsa.tv` · nama "Terakarsa CCTV" · versi 1.1 (versionCode 2)
 - Android TV / Google TV, minimum Android 8.0 (API 26), `net10.0-android`, UI code-only
 - Tanpa login user. TV diotorisasi dari **Terakarsa → CCTV → TV**.
 - Izin: hanya Internet dan status jaringan.
@@ -29,7 +29,7 @@ Format file: `signing.example.json`.
 powershell -ExecutionPolicy Bypass -File TerakarsaApp.Tv\publish-apk.ps1
 ```
 
-Hasil: `publish\TerakarsaApp.Tv\terakarsa-tv-1-1.0.apk` (di root repo). `-Folder D:\Rilis` untuk
+Hasil: `publish\TerakarsaApp.Tv\terakarsa-tv-2-1.1.apk` (di root repo). `-Folder D:\Rilis` untuk
 menyalin APK ke folder lain.
 
 ## Pasang di TV (USB)

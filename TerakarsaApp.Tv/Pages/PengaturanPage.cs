@@ -71,6 +71,7 @@ public class PengaturanPage : ContentPage
                 {
                     Gaya.Judul("Pengaturan server"),
                     info,
+                    Gaya.Keterangan(Platforms.Android.DecoderInfo.Ringkasan(), 16),
                     Label("Alamat lokal (web TMOS di jaringan pabrik)"),
                     Gaya.Berbingkai(_lokal),
                     Label("Alamat publik"),
