@@ -40,6 +40,15 @@ public class CctvOptions
     // MENAMBAHKAN isi appsettings ke array yang sudah terisi, bukan menggantinya.
     public string[]? TvLanCidrs { get; set; }
 
+    // Prompt 100: video gabungan (mosaik) TV. Dijalankan MediaMTX (runOnDemand) di mesin MediaMTX,
+    // jadi alamat RTSP-nya alamat lokal MediaMTX sendiri. Perintah ffmpeg TIDAK pernah dikirim ke klien.
+    public string MosaicFfmpeg { get; set; } = "ffmpeg";                    // sama dengan runOnReady _h264
+    public string MosaicRtspBaseUrl { get; set; } = "rtsp://localhost:8554";
+    // Argumen encoder (tanpa spasi di dalam satu argumen). Quick Sync: "-c:v h264_qsv -preset veryfast -b:v 3M -g 30"
+    public string MosaicVideoArgs { get; set; } =
+        "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -b:v 3M -maxrate 3M -bufsize 6M -g 30";
+    public int MosaicFps { get; set; } = 15;
+
     public static void ApplyFallbackHost(CctvOptions o, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(o.MtxFallbackHost)) return;
@@ -293,6 +302,107 @@ public class CctvMediaMtxClient
         {
             if (ct.IsCancellationRequested) throw;
             return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    // ==================== Prompt 100: path mosaik TV (konfigurasi lewat API) ====================
+    // Hanya mengubah konfigurasi di memori MediaMTX (mediamtx.yml tidak ditulis). Isi perintah tidak di-log.
+
+    //   GET /v3/config/paths/get/{name} -> Ok / NotFound / ...
+    public async Task<CctvMtxCallOutcome> ConfigPathExistsAsync(string name, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/config/paths/get/{Uri.EscapeDataString(name)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+            if (resp.StatusCode == HttpStatusCode.NotFound) return CctvMtxCallOutcome.NotFound;
+            return resp.IsSuccessStatusCode ? CctvMtxCallOutcome.Ok : CctvMtxCallOutcome.Failed;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    //   POST /v3/config/paths/add/{name}  body = konfigurasi path (JSON)
+    public async Task<CctvMtxCallOutcome> AddConfigPathAsync(string name, object config, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/config/paths/add/{Uri.EscapeDataString(name)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(config), Encoding.UTF8, "application/json")
+            };
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+            return resp.IsSuccessStatusCode ? CctvMtxCallOutcome.Ok : CctvMtxCallOutcome.Failed;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    //   DELETE /v3/config/paths/delete/{name}
+    public async Task<CctvMtxCallOutcome> DeleteConfigPathAsync(string name, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/config/paths/delete/{Uri.EscapeDataString(name)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Delete, url);
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+            if (resp.StatusCode == HttpStatusCode.NotFound) return CctvMtxCallOutcome.NotFound;
+            return resp.IsSuccessStatusCode ? CctvMtxCallOutcome.Ok : CctvMtxCallOutcome.Failed;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    //   GET /v3/config/paths/list -> nama path di konfigurasi (null = gagal / tidak terjangkau)
+    public async Task<List<string>?> ListConfigPathNamesAsync(CancellationToken ct = default)
+    {
+        var baseUrl = _options.MtxApiBaseUrl.TrimEnd('/');
+        var hasil = new List<string>();
+        try
+        {
+            for (var page = 0; page < MaxPages; page++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get,
+                    $"{baseUrl}/v3/config/paths/list?page={page}&itemsPerPage={ItemsPerPage}");
+                TambahAuthApi(req);
+                using var resp = await _http.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode) return null;
+
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in items.EnumerateArray())
+                    {
+                        var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(name)) hasil.Add(name);
+                    }
+                }
+
+                var pageCount = root.TryGetProperty("pageCount", out var pc) && pc.TryGetInt32(out var p) ? p : 1;
+                if (page + 1 >= pageCount) break;
+            }
+            return hasil;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return null;
         }
     }
 

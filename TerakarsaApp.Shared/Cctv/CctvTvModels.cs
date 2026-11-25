@@ -83,7 +83,19 @@ public class CctvTvStateResponse
     public bool? PreloadNext { get; set; }
     public string? StreamMode { get; set; }
     public string? ConfigVersion { get; set; }
+    // Prompt 100: true = halaman 2X2/3X3 diputar sebagai satu video gabungan (Mosaics, urut halaman)
+    public bool? Mosaic { get; set; }
+    public List<CctvTvMosaicDto>? Mosaics { get; set; }
     public List<CctvTvCameraDto>? Cameras { get; set; }
+}
+
+// Prompt 100: satu halaman = satu path MediaMTX "mos_<hash>". Path berubah kalau kamera di halaman itu
+// online/offline (kotak offline = hitam). Slots = id kamera per kotak, urut kiri-atas ke kanan-bawah.
+public class CctvTvMosaicDto
+{
+    public int Page { get; set; }
+    public string Path { get; set; } = string.Empty;
+    public List<int> Slots { get; set; } = new();
 }
 
 // Tidak pernah berisi alamat MediaMTX / URL RTSP -- Path = nama path, sama dengan token Live.
@@ -100,6 +112,8 @@ public class CctvTvCameraDto
 public class CctvTvStreamTokensRequest
 {
     public List<int> CameraIds { get; set; } = new();
+    // Prompt 100: path mosaik (dari state.mosaics) -- hanya yang dihitung server untuk TV ini yang dilayani.
+    public List<string> MosaicPaths { get; set; } = new();
 }
 
 public class CctvTvStreamTokenDto
@@ -126,6 +140,7 @@ public class CctvTvDto
     public bool AllCameras { get; set; }
     public bool PreloadNext { get; set; } = true;
     public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
+    public bool Mosaic { get; set; }
     public int CameraCount { get; set; }
     public string? DeviceInfo { get; set; }
     public DateTime? LastSeenAt { get; set; }
@@ -165,6 +180,7 @@ public class CctvTvSaveRequest
     public bool AllCameras { get; set; } = true;
     public bool PreloadNext { get; set; } = true;
     public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
+    public bool Mosaic { get; set; }
     // urutan tampil = urutan di list (dipakai hanya kalau AllCameras = false)
     public List<int> CameraIds { get; set; } = new();
 }

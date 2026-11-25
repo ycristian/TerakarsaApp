@@ -154,3 +154,32 @@ html, body {
     border-radius: 0;
 }
 .tv-grid.has-full .tv-cell.is-full .tv-cell-name { font-size: 3vh; left: 16px; bottom: 14px; }
+
+/* Prompt 100: video gabungan (mosaik) -- satu video di bawah kotak-kotak label. Kotak menempel
+   tanpa celah supaya sejajar dengan petak di video. */
+.tv-grid.is-mosaic { gap: 0; overflow: hidden; background: #000; }
+.tv-grid.is-mosaic .tv-cell { background: transparent; border-radius: 0; z-index: 1; }
+.tv-mos-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    background: #000;
+    z-index: 0;
+    transform-origin: 0 0;
+}
+/* layar penuh: kotak lain disembunyikan; video gabungan diperbesar (transform dari JS), lalu
+   stream kamera itu sendiri menimpa begitu tampil */
+.tv-grid.is-mosaic.has-full .tv-cell:not(.is-full) { visibility: hidden; }
+.tv-full-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+    opacity: 0;
+    transition: opacity .2s;
+}
+.tv-full-video.is-on { opacity: 1; }

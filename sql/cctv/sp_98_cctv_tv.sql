@@ -14,7 +14,7 @@
 
    Pesan yang dibedakan API memakai prefix DITOLAK| (lihat CLAUDE.md).
    Jalankan sql/cctv/alter_98_cctv_tv.sql lalu alter_98b_cctv_tv_options.sql lebih dulu
-   (kolom preload_next, stream_mode, layout 1X2).
+   (kolom preload_next, stream_mode, layout 1X2), dan alter_100_cctv_tv_mosaic.sql (kolom mosaic).
    Idempotent: CREATE OR ALTER.
    ============================================================= */
 
@@ -38,6 +38,7 @@ CREATE OR ALTER PROCEDURE cctv.SIS_Tv_Manage
     @CameraIds     NVARCHAR(MAX) = NULL,   -- UPDATE: JSON array id kamera BERURUTAN, mis. [12,5,7]
     @PreloadNext   BIT = NULL,             -- UPDATE (alter_98b): siapkan halaman berikutnya; NULL = 1
     @StreamMode    VARCHAR(4) = NULL,      -- UPDATE (alter_98b): AUTO | HLS; NULL = AUTO
+    @Mosaic        BIT = NULL,             -- UPDATE (alter_100): video gabungan dari server; NULL = 0
     @Ip            VARCHAR(45) = NULL,     -- REGISTER / SEEN
     @Network       VARCHAR(8) = NULL,      -- REGISTER / SEEN: LAN | INTERNET
     @UserId        INT = NULL
@@ -314,6 +315,7 @@ BEGIN
         SET @AllowExternal = ISNULL(@AllowExternal, 0);
         SET @AllCameras    = ISNULL(@AllCameras, 1);
         SET @PreloadNext   = ISNULL(@PreloadNext, 1);
+        SET @Mosaic        = ISNULL(@Mosaic, 0);
 
         IF @StreamMode NOT IN ('AUTO', 'HLS')
         BEGIN
@@ -369,6 +371,7 @@ BEGIN
             all_cameras    = @AllCameras,
             preload_next   = @PreloadNext,
             stream_mode    = @StreamMode,
+            mosaic         = @Mosaic,
             updated_at     = SYSDATETIME(),
             updated_by     = @UserId
         WHERE tv_id = @TvId;
@@ -444,6 +447,7 @@ BEGIN
         t.all_cameras    AS AllCameras,
         t.preload_next   AS PreloadNext,
         t.stream_mode    AS StreamMode,
+        t.mosaic         AS Mosaic,
         CASE WHEN t.all_cameras = 1 THEN @visible
              ELSE (SELECT COUNT(*)
                    FROM cctv.tv_device_cameras dc
@@ -486,6 +490,7 @@ BEGIN
         t.all_cameras    AS AllCameras,
         t.preload_next   AS PreloadNext,
         t.stream_mode    AS StreamMode,
+        t.mosaic         AS Mosaic,
         CASE WHEN t.all_cameras = 1 THEN @visible
              ELSE (SELECT COUNT(*)
                    FROM cctv.tv_device_cameras dc
@@ -543,6 +548,7 @@ BEGIN
         t.all_cameras    AS AllCameras,
         t.preload_next   AS PreloadNext,
         t.stream_mode    AS StreamMode,
+        t.mosaic         AS Mosaic,
         t.last_ip        AS LastIp,
         t.last_network   AS LastNetwork,
         DATEDIFF(SECOND, t.last_seen_at, SYSDATETIME()) AS SecondsSinceSeen

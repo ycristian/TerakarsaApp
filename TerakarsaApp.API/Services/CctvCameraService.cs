@@ -220,8 +220,9 @@ public class CctvCameraService
         if (!mtx.Reachable) return hasil;
 
         // Path ubahan H264 ("<path>_h264") bukan kamera tersendiri -- dipakai live view kamera induknya.
+        // Prompt 100: path mosaik TV ("mos_*") juga bukan kamera.
         foreach (var path in mtx.Paths.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase)
-                     .Where(n => !IsLiveAlias(n)))
+                     .Where(n => !IsLiveAlias(n) && !CctvMosaicRules.IsMosaicPath(n)))
         {
             var ids = await _db.Database.SqlQueryRaw<int>(
                     "EXEC cctv.SIS_Camera_Manage @Action = 'SYNC_ADD', @MtxPath = @MtxPath, @UserId = @UserId",

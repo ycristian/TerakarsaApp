@@ -205,6 +205,9 @@ builder.Services.AddHostedService<CctvQualitySyncHostedService>();
 // Prompt 98: TV CCTV (otorisasi per perangkat, pengaturan per TV) + penentu dalam/luar pabrik.
 builder.Services.AddScoped<CctvTvService>();
 builder.Services.AddSingleton<CctvTvNetworkResolver>();
+// Prompt 100: video gabungan (mosaik) TV -- path MediaMTX on-demand + pembersih path tak terpakai.
+builder.Services.AddSingleton<CctvMosaicService>();
+builder.Services.AddHostedService<CctvMosaicCleanupService>();
 // Prompt 92: token stream (HMAC, terikat path) + proxy HLS. Client proxy TANPA timeout total
 // (stream live / rekaman bisa lama), tapi koneksi ke MediaMTX dibatasi 5 detik; redirect
 // tidak diikuti otomatis -- CctvProxyService hanya mengikuti redirect ke host yang sama

@@ -28,6 +28,9 @@
     // dicoba ulang cctvPlayer.js dan muncul menyusul setelah halaman lama dihentikan.
     var PRELOAD_MS = 5000;
     var PRELOAD_MAX_STREAMS = 18;
+    // Prompt 100: video gabungan dijalankan server saat diminta (ffmpeg membuka semua kamera dulu) --
+    // disiapkan lebih awal.
+    var PRELOAD_MOSAIC_MS = 8000;
 
     var loadedAt = Date.now();
     var api = apiBase();
@@ -284,6 +287,21 @@
         var baru = {};
         (s.cameras || []).forEach(function (c) { baru[c.cameraId] = c; });
         live.cams.forEach(function (c) { if (baru[c.cameraId]) c.online = !!baru[c.cameraId].online; });
+
+        // Prompt 100: path mosaik berganti kalau kamera di halaman itu online/offline -> susun ulang
+        // halaman yang tampil (jeda / layar penuh dipertahankan); halaman yang disiapkan dibuang.
+        if (live.mosaic && Array.isArray(s.mosaics)) {
+            live.mosaics = s.mosaics;
+            if (live.next && live.next.mosaicPath !== pathMosaik(live, live.next.page)) {
+                buangView(live.next);
+                live.next = null;
+            }
+            if (live.view && live.view.mosaicPath !== pathMosaik(live, live.view.page)) {
+                bukaHalaman(live.view.page, false);
+                return;
+            }
+        }
+
         mulaiYangBelum(live.view);
         if (live.next) mulaiYangBelum(live.next);
         if (!live.paused && semuaSiap(live.view)) mulaiHitung(live.view.gen);   // kamera yang ditunggu jadi offline
@@ -302,7 +320,13 @@
         for (var i = 0; i < cams.length; i += per) pages.push(cams.slice(i, i + per));
         if (pages.length === 0) pages.push([]);
 
+        // Prompt 100: video gabungan -- satu video per halaman (pembagian halaman sama dengan server).
+        var mosaic = !!s.mosaic && Array.isArray(s.mosaics) && s.mosaics.length === pages.length;
+
         live = {
+            mosaic: mosaic,
+            mosaics: mosaic ? s.mosaics : [],
+            preloadMs: mosaic ? PRELOAD_MOSAIC_MS : PRELOAD_MS,
             version: s.configVersion,
             name: s.name || '',
             per: per,
@@ -313,7 +337,8 @@
             cams: cams,
             pages: pages,
             // persiapan halaman berikutnya hanya kalau total stream saat bertumpuk masih wajar
-            preload: s.preloadNext !== false && pages.length > 1 && per * 2 <= PRELOAD_MAX_STREAMS,
+            // (video gabungan: 1 video per halaman, jadi selalu muat)
+            preload: s.preloadNext !== false && pages.length > 1 && (mosaic || per * 2 <= PRELOAD_MAX_STREAMS),
             view: null,
             next: null,
             // remote: OK = jeda + sorot kamera (sel = indeks di halaman), OK lagi = layar penuh
@@ -355,9 +380,11 @@
             expiry: {},
             playing: false,
             ready: {},          // kamera yang sudah tampil / menyerah (untuk mulai hitungan)
+            mosaicPath: L.mosaic ? pathMosaik(L, page) : null,   // Prompt 100
+            fullCam: null,      // Prompt 100: kamera layar penuh yang diputar sendiri (kunci 'f')
             el: document.createElement('div')
         };
-        v.el.className = 'tv-grid tv-cols-' + L.cols + (siap ? ' is-prep' : '');
+        v.el.className = 'tv-grid tv-cols-' + L.cols + (v.mosaicPath ? ' is-mosaic' : '') + (siap ? ' is-prep' : '');
         v.el.style.setProperty('--tv-cols', String(L.cols));
         v.el.style.setProperty('--tv-rows', String(L.rows));
         renderGrid(L, v);
@@ -367,14 +394,20 @@
 
     function buangView(v) {
         if (!v) return;
-        v.cams.forEach(function (c) {
-            try { window.cctvPlayer.stop(videoId(v, c.cameraId)); } catch (e) { }
+        v.cams.map(function (c) { return c.cameraId; }).concat(['m', 'f']).forEach(function (k) {
+            try { window.cctvPlayer.stop(videoId(v, k)); } catch (e) { }
         });
         if (v.el.parentNode) v.el.parentNode.removeChild(v.el);
     }
 
+    // Kunci pemutar: id kamera (biasa), 'm' (video gabungan), 'f' (kamera layar penuh di mode gabungan).
     function videoId(v, id) { return 'tvv-' + v.gen + '-' + id; }
     function msgId(v, id) { return 'tvm-' + v.gen + '-' + id; }
+
+    function pathMosaik(L, page) {
+        for (var i = 0; i < L.mosaics.length; i++) if (L.mosaics[i].page === page) return L.mosaics[i].path;
+        return null;
+    }
 
     function viewDariGen(gen) {
         if (!live) return null;
@@ -446,10 +479,15 @@
             }
             html.push(
                 '<div class="tv-cell">' +
-                '<video id="' + videoId(v, c.cameraId) + '" muted autoplay playsinline disablepictureinpicture></video>' +
+                (v.mosaicPath ? '' :
+                    '<video id="' + videoId(v, c.cameraId) + '" muted autoplay playsinline disablepictureinpicture></video>') +
                 '<div class="tv-cell-msg" id="' + msgId(v, c.cameraId) + '"></div>' +
                 '<div class="tv-cell-name">' + esc(c.name) + '</div>' +
                 '</div>');
+        }
+        // Prompt 100: satu video gabungan di bawah semua kotak (kotak hanya label / pesan).
+        if (v.mosaicPath) {
+            html.push('<video id="' + videoId(v, 'm') + '" class="tv-mos-video" muted autoplay playsinline disablepictureinpicture></video>');
         }
         v.el.innerHTML = html.join('');
     }
@@ -472,6 +510,7 @@
     function mulaiYangBelum(v) {
         var L = live;
         if (!L || !v) return;
+        if (v.mosaicPath) { mulaiMosaik(v); return; }
         var ids = [];
         v.cams.forEach(function (c) {
             if (v.started[c.cameraId] || v.requesting[c.cameraId]) return;
@@ -498,8 +537,69 @@
             });
     }
 
-    function mulaiStream(v, t) {
-        var id = t.cameraId;
+    // Prompt 100: video gabungan halaman ini. Kotak kamera offline = hitam + "Kamera tidak terhubung".
+    function mulaiMosaik(v) {
+        var L = live;
+        v.cams.forEach(function (c) {
+            if (!c.online) setCellMsg(v, c.cameraId, 'Kamera tidak terhubung', true);
+            else if (!v.ready.m) setCellMsg(v, c.cameraId, 'Menyambung…', false);
+            else setCellMsg(v, c.cameraId, null);
+        });
+        if (v.started.m || v.requesting.m) return;
+
+        v.requesting.m = true;
+        panggil('POST', '/api/cctv/tv/stream-tokens', { mosaicPaths: [v.mosaicPath] })
+            .then(function (r) {
+                delete v.requesting.m;
+                if (live !== L || viewDariGen(v.gen) !== v) return;
+                if (r.status === 401 || r.status === 403) { poll(); return; }   // status / path berubah
+                if (!r.ok || !Array.isArray(r.data) || !r.data[0]) return;    // dicoba lagi pada poll berikutnya
+                mulaiStream(v, r.data[0], 'm');
+            })
+            .catch(function () { delete v.requesting.m; });
+    }
+
+    // Prompt 100: layar penuh di mode gabungan. Kotak di video gabungan langsung diperbesar (CSS, seketika),
+    // lalu stream kamera itu sendiri (decoder ke-2) menimpanya begitu tampil -> tajam.
+    function fullSync(v) {
+        var L = live;
+        if (!L || !v.mosaicPath) return;
+        var want = L.full && v === L.view ? (v.cams[L.sel] || null) : null;
+        var wantId = want ? want.cameraId : null;
+
+        var mv = document.getElementById(videoId(v, 'm'));
+        if (mv) {
+            var col = L.sel % L.cols, row = Math.floor(L.sel / L.cols);
+            mv.style.transform = want
+                ? 'scale(' + L.cols + ') translate(' + (-col * 100 / L.cols) + '%,' + (-row * 100 / L.cols) + '%)'
+                : '';
+        }
+        if (v.fullCam === wantId) return;
+
+        try { window.cctvPlayer.stop(videoId(v, 'f')); } catch (e) { }
+        var lama = document.getElementById(videoId(v, 'f'));
+        if (lama && lama.parentNode) lama.parentNode.removeChild(lama);
+        delete v.started.f;
+        delete v.expiry.f;
+        v.fullCam = wantId;
+        if (!want || !want.online) return;
+
+        var cell = v.el.querySelectorAll('.tv-cell')[L.sel];
+        if (!cell) return;
+        cell.insertAdjacentHTML('afterbegin', '<video id="' + videoId(v, 'f') +
+            '" class="tv-full-video" muted autoplay playsinline disablepictureinpicture></video>');
+
+        panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: [wantId] })
+            .then(function (r) {
+                if (live !== L || viewDariGen(v.gen) !== v || v.fullCam !== wantId) return;
+                if (!r.ok || !Array.isArray(r.data) || !r.data[0]) return;   // tetap tampil kotak yang diperbesar
+                mulaiStream(v, r.data[0], 'f');
+            })
+            .catch(function () { });
+    }
+
+    function mulaiStream(v, t, kunci) {
+        var id = kunci || t.cameraId;
         var vid = videoId(v, id);
         if (!document.getElementById(vid)) return;
         v.started[id] = true;
@@ -525,6 +625,12 @@
     function onPlayer(gen, id, state) {
         var v = viewDariGen(gen);
         if (!v) return;
+        if (id === 'm') { onMosaik(v, state); return; }
+        if (id === 'f') {
+            var fv = document.getElementById(videoId(v, 'f'));
+            if (fv) fv.classList.toggle('is-on', state === 'playing');
+            return;
+        }
         if (state === 'playing') {
             setCellMsg(v, id, null);
             v.playing = true;
@@ -541,8 +647,23 @@
         if (v === live.view && semuaSiap(v)) mulaiHitung(gen);
     }
 
+    // Prompt 100: status video gabungan -> pesan di kotak kamera yang online.
+    function onMosaik(v, state) {
+        var teks = state === 'playing' ? null
+            : state === 'retrying' ? 'Menyambung ulang…'
+            : state === 'unsupported' ? 'Video tidak didukung perangkat ini'
+            : 'Video gabungan tidak tersambung';
+        if (state === 'playing' || state === 'nosignal' || state === 'unsupported') v.ready.m = true;
+        if (state === 'playing') v.playing = true;
+        v.cams.forEach(function (c) {
+            if (c.online) setCellMsg(v, c.cameraId, teks, state !== 'playing' && state !== 'retrying');
+        });
+        if (v === live.view && semuaSiap(v)) mulaiHitung(v.gen);
+    }
+
     // Semua kamera online di view ini sudah tampil (atau menyerah). Kamera offline tidak ditunggu.
     function semuaSiap(v) {
+        if (v.mosaicPath) return !!v.ready.m;
         for (var i = 0; i < v.cams.length; i++) {
             var c = v.cams[i];
             if (c.online && !v.ready[c.cameraId]) return false;
@@ -563,7 +684,7 @@
         if (L.preload) {
             L.preloadTimer = setTimeout(function () {
                 if (live === L && L.view && L.view.gen === gen) siapkanBerikut();
-            }, Math.max(0, L.rotateMs - PRELOAD_MS));
+            }, Math.max(0, L.rotateMs - L.preloadMs));
         }
     }
 
@@ -584,20 +705,30 @@
     function perbaruiTokenView(v) {
         var L = live;
         var now = Date.now();
-        var ids = Object.keys(v.expiry)
-            .filter(function (id) { return v.expiry[id] - now <= TOKEN_REFRESH_BEFORE_MS; })
-            .map(function (id) { return parseInt(id, 10); });
-        if (ids.length === 0) return;
+        var keys = Object.keys(v.expiry)
+            .filter(function (k) { return v.expiry[k] - now <= TOKEN_REFRESH_BEFORE_MS; });
+        if (keys.length === 0) return;
 
-        panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids })
+        // kunci 'm' = video gabungan, 'f' = kamera layar penuh (mode gabungan), selain itu id kamera
+        var ids = [], mos = [];
+        keys.forEach(function (k) {
+            if (k === 'm') mos.push(v.mosaicPath);
+            else if (k === 'f') { if (v.fullCam) ids.push(v.fullCam); }
+            else ids.push(parseInt(k, 10));
+        });
+        if (ids.length + mos.length === 0) return;
+
+        panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids, mosaicPaths: mos })
             .then(function (r) {
                 if (live !== L || viewDariGen(v.gen) !== v) return;
                 if (r.status === 401 || r.status === 403) { poll(); return; }
                 if (!r.ok || !Array.isArray(r.data)) return;
                 r.data.forEach(function (t) {
-                    if (!v.expiry[t.cameraId]) return;
-                    v.expiry[t.cameraId] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
-                    window.cctvPlayer.setToken(videoId(v, t.cameraId), t.token);
+                    var k = t.cameraId === 0 ? 'm'
+                        : (v.mosaicPath && t.cameraId === v.fullCam ? 'f' : String(t.cameraId));
+                    if (!v.expiry[k]) return;
+                    v.expiry[k] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
+                    window.cctvPlayer.setToken(videoId(v, k), t.token);
                 });
             })
             .catch(function () { });
@@ -644,13 +775,14 @@
         if (L.sel >= n) L.sel = Math.max(0, n - 1);
         if (L.sel < 0) L.sel = 0;
         if (n === 0) L.full = false;
-        var cells = L.view.el.children;
+        var cells = L.view.el.querySelectorAll('.tv-cell');
         for (var k = 0; k < cells.length; k++) {
             cells[k].classList.toggle('is-sel', L.paused && !L.full && k === L.sel);
             cells[k].classList.toggle('is-full', L.full && k === L.sel);
         }
         L.view.el.classList.toggle('has-full', L.full);
         tulisBar();
+        fullSync(L.view);   // Prompt 100: mode gabungan -- zoom + stream kamera sendiri
     }
 
     // OK saat berganti otomatis: hentikan hitungan & buang halaman yang sedang disiapkan.

@@ -28,20 +28,23 @@ public class CctvTvDeviceController : ControllerBase
     public const string SecretHeader = "X-Tv-Secret";
 
     private const int MaxTokensPerCall = 9;
+    private const int MaxMosaicsPerCall = 2;   // Prompt 100: halaman ini + halaman berikutnya
 
     private readonly CctvTvService _tv;
     private readonly CctvTvNetworkResolver _network;
     private readonly CctvMediaMtxClient _mtx;
     private readonly CctvStreamTokenService _tokens;
+    private readonly CctvMosaicService _mosaic;
     private readonly int _systemUserId;
 
     public CctvTvDeviceController(CctvTvService tv, CctvTvNetworkResolver network, CctvMediaMtxClient mtx,
-        CctvStreamTokenService tokens, IOptions<StationOptions> stationOptions)
+        CctvStreamTokenService tokens, CctvMosaicService mosaic, IOptions<StationOptions> stationOptions)
     {
         _tv = tv;
         _network = network;
         _mtx = mtx;
         _tokens = tokens;
+        _mosaic = mosaic;
         _systemUserId = stationOptions.Value.SystemUserId;
     }
 
@@ -98,6 +101,17 @@ public class CctvTvDeviceController : ControllerBase
                     VideoCodec = p?.VideoCodec
                 };
             }).ToList();
+
+            // Prompt 100: video gabungan -- satu path mosaik per halaman (2X2 / 3X3).
+            var rencana = RencanaMosaik(row, mtx);
+            hasil.Mosaic = rencana.Count > 0;
+            if (rencana.Count > 0)
+            {
+                hasil.Mosaics = rencana
+                    .Select(m => new CctvTvMosaicDto { Page = m.Page, Path = m.Path, Slots = m.Slots.ToList() })
+                    .ToList();
+                _mosaic.Touch(rencana.Select(m => m.Path));
+            }
         }
 
         return Ok(hasil);
@@ -114,8 +128,9 @@ public class CctvTvDeviceController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, "TV ini tidak diizinkan menampilkan kamera.");
 
         var ids = (body?.CameraIds ?? new List<int>()).Distinct().ToList();
-        if (ids.Count == 0 || ids.Count > MaxTokensPerCall)
-            return BadRequest($"Jumlah kamera per permintaan 1 sampai {MaxTokensPerCall}.");
+        var mosaicPaths = (body?.MosaicPaths ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (ids.Count + mosaicPaths.Count == 0 || ids.Count > MaxTokensPerCall || mosaicPaths.Count > MaxMosaicsPerCall)
+            return BadRequest($"Jumlah kamera per permintaan 1 sampai {MaxTokensPerCall} (mosaik maks {MaxMosaicsPerCall}).");
 
         var izin = row.Cameras.ToDictionary(c => c.CameraId);
         if (ids.Any(id => !izin.ContainsKey(id)))
@@ -134,7 +149,38 @@ public class CctvTvDeviceController : ControllerBase
             return new CctvTvStreamTokenDto { CameraId = id, Path = path, Token = token, ExpiresAt = expiresAt };
         }).ToList();
 
+        // Prompt 100: mosaik -- hanya path yang dihitung ulang server untuk TV ini saat ini. Path berganti
+        // kalau kamera online/offline sejak state terakhir -> 403, TV mengambil state baru.
+        if (mosaicPaths.Count > 0)
+        {
+            var rencana = RencanaMosaik(row, mtx).ToDictionary(m => m.Path, StringComparer.OrdinalIgnoreCase);
+            if (mosaicPaths.Any(p => !rencana.ContainsKey(p)))
+                return StatusCode(StatusCodes.Status403Forbidden, "Video gabungan tidak ada di daftar TV ini.");
+
+            foreach (var p in mosaicPaths)
+            {
+                var plan = rencana[p];
+                if (!await _mosaic.EnsureAsync(_mtx, plan, ct))
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, "Server rekaman tidak terjangkau.");
+
+                var (token, expiresAt) = _tokens.Create(plan.Path, _systemUserId);
+                hasil.Add(new CctvTvStreamTokenDto { CameraId = 0, Path = plan.Path, Token = token, ExpiresAt = expiresAt });
+            }
+        }
+
         return Ok(hasil);
+    }
+
+    // Prompt 100: halaman mosaik TV ini (kosong kalau mosaik mati / layout 1 atau 1X2).
+    private List<CctvMosaicPlan> RencanaMosaik(CctvTvService.StateRow row, CctvMtxPathsResult mtx)
+    {
+        if (!row.Mosaic || CctvMosaicRules.Columns(row.Layout) == 0) return new List<CctvMosaicPlan>();
+
+        var siap = new HashSet<string>(mtx.Paths.Where(p => p.Ready).Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+        var slots = row.Cameras
+            .Select(c => new CctvMosaicSlot(c.CameraId, c.MtxPath, !mtx.Reachable || siap.Contains(c.MtxPath)))
+            .ToList();
+        return _mosaic.Plan(row.Layout, slots);
     }
 
     // ==================== bantuan ====================

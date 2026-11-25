@@ -178,6 +178,8 @@ CREATE TABLE cctv.tv_devices(
  stream_mode varchar(4) not null
    constraint DF_cctv_tv_devices_stream_mode default 'AUTO'
    constraint CK_cctv_tv_devices_stream_mode check (stream_mode in ('AUTO', 'HLS')),
+ -- alter_100: 1 = layout 2X2/3X3 diputar sebagai satu video gabungan (mosaik) dari server
+ mosaic bit not null constraint DF_cctv_tv_devices_mosaic default 0,
  device_info nvarchar(200) null,            -- merek/model/versi Android dari app
  last_seen_at datetime2 null,
  last_ip varchar(45) null,
@@ -216,6 +218,12 @@ IF COL_LENGTH('cctv.tv_devices', 'stream_mode') IS NULL
     ALTER TABLE cctv.tv_devices ADD stream_mode varchar(4) NOT NULL
         CONSTRAINT DF_cctv_tv_devices_stream_mode DEFAULT 'AUTO'
         CONSTRAINT CK_cctv_tv_devices_stream_mode CHECK (stream_mode IN ('AUTO', 'HLS'));
+GO
+
+-- Database lama (tabel dibuat sebelum alter_100) -- lihat sql/cctv/alter_100_cctv_tv_mosaic.sql.
+IF COL_LENGTH('cctv.tv_devices', 'mosaic') IS NULL
+    ALTER TABLE cctv.tv_devices ADD mosaic bit NOT NULL
+        CONSTRAINT DF_cctv_tv_devices_mosaic DEFAULT 0;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_tv_devices_uid' AND object_id = OBJECT_ID('cctv.tv_devices'))
