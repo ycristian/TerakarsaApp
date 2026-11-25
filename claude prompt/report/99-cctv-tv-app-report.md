@@ -102,3 +102,16 @@ Prasyarat: Prompt 98 sudah ter-deploy (SQL dijalankan, API + Client).
 10. Tekan Home lalu buka app lagi → kembali ke CCTV, tanpa minta otorisasi ulang.
 11. Pengaturan → baris info menampilkan versi 1.0 (1), ID TV 8 karakter, alamat yang dipakai; rahasia tidak tampil di mana pun.
 12. **Keluar** dari menu menutup app.
+
+## 7. Tambahan setelah laporan (2026-11-25)
+
+- **1.1 (versionCode 2)** — info decoder H.264 di layar Pengaturan
+  ([DecoderInfo.cs](../../TerakarsaApp.Tv/Platforms/Android/DecoderInfo.cs)): nama decoder,
+  hardware/software, maks video bersamaan yang dilaporkan chip.
+- **1.2 (versionCode 3)** — app membuka `{alamat}/cctv-tv/index.html`, bukan `{alamat}/cctv-tv/`
+  (menyimpang dari §4 prompt, disetujui owner). Di TKA001 IIS memakai `web.config` hasil publish
+  Blazor (root `TerakarsaApp.Client`, aturan fallback hanya "bukan file"), sehingga folder
+  `/cctv-tv/` dialihkan ke `index.html` Blazor: TV harus menyalakan seluruh app Blazor dulu lalu
+  dialihkan `TvPageRedirect.razor`. `/cctv-tv/index.html` disajikan langsung (diuji: 200, halaman TV).
+  `web.config` server tidak diubah.
+- APK terbaru: `publish\TerakarsaApp.Tv\terakarsa-tv-3-1.2.apk`.

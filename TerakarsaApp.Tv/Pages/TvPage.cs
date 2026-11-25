@@ -7,7 +7,7 @@ namespace TerakarsaApp.Tv.Pages;
 // Prompt 99: satu-satunya layar utama. Lapisan (atas ke bawah):
 //   menu Back      -> Kembali ke CCTV / Muat ulang / Pengaturan server / Keluar (D-pad)
 //   layar error    -> "Tidak bisa terhubung ke server. Mencoba lagi…" (coba lagi tiap 10 detik)
-//   WebView        -> {alamat aktif}/cctv-tv/ layar penuh (semua tampilan CCTV ada di web)
+//   WebView        -> {alamat aktif}/cctv-tv/index.html layar penuh (semua tampilan CCTV ada di web)
 //
 // Alamat: TvServerResolver (lokal dulu di mode Auto). Dicek ulang saat app dibuka, jaringan
 // berubah, app kembali ke depan (App / MauiProgram), dan tiap 5 menit selama memakai alamat
@@ -243,7 +243,9 @@ public class TvPage : ContentPage
     {
         _retryTimer?.Stop();
         _gagal = false;
-        var url = $"{_resolver.ActiveBaseUrl.TrimEnd('/')}/cctv-tv/";
+        // Langsung file statis: IIS (web.config hasil publish Blazor) mengalihkan folder /cctv-tv/ ke
+        // index.html Blazor -- lewat sana TV harus menyalakan seluruh app Blazor dulu (lambat).
+        var url = $"{_resolver.ActiveBaseUrl.TrimEnd('/')}/cctv-tv/index.html";
         _errorAlamat.Text = $"{_resolver.ActiveBaseUrl} ({_resolver.Label})";
 
         if (_native is null)
