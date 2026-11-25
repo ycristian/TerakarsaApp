@@ -19,10 +19,11 @@
     var TOKEN_REFRESH_BEFORE_MS = 2 * 60 * 1000;   // sama dengan Live.razor
     var RELOAD_AFTER_MS = 6 * 60 * 60 * 1000;      // muat ulang tiap 6 jam (memori WebView)
     // 2026-11-25: halaman berikutnya disiapkan (stream tersambung di belakang layar) 5 detik sebelum
-    // ganti -> tanpa jeda "Menyambung…". Selama itu stream bertumpuk (halaman ini + berikutnya);
-    // hanya dilakukan bila totalnya <= PRELOAD_MAX_STREAMS (2x2 = 8 ya, 3x3 = 18 tidak: decoder TV).
+    // ganti -> tanpa jeda "Menyambung…". Selama itu stream bertumpuk (halaman ini + berikutnya),
+    // 3x3 = 18 stream. Kamera yang belum tersambung saat ganti (mis. decoder TV penuh) tetap
+    // dicoba ulang cctvPlayer.js dan muncul menyusul setelah halaman lama dihentikan.
     var PRELOAD_MS = 5000;
-    var PRELOAD_MAX_STREAMS = 9;
+    var PRELOAD_MAX_STREAMS = 18;
 
     var loadedAt = Date.now();
     var api = apiBase();
