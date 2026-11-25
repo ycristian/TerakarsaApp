@@ -28,9 +28,10 @@
     // dicoba ulang cctvPlayer.js dan muncul menyusul setelah halaman lama dihentikan.
     var PRELOAD_MS = 5000;
     var PRELOAD_MAX_STREAMS = 18;
-    // Prompt 100: video gabungan dijalankan server saat diminta (ffmpeg membuka semua kamera dulu) --
-    // disiapkan lebih awal.
-    var PRELOAD_MOSAIC_MS = 8000;
+    // Prompt 100: video gabungan dijalankan server saat diminta; ffmpeg membuka kamera satu per satu.
+    // Diukur di TKA001 (Quick Sync): 2x2 siap +-9 detik, 3x3 +-14 detik -> disiapkan lebih awal.
+    var PRELOAD_MOSAIC_MS = 12000;
+    var PRELOAD_MOSAIC_3X3_MS = 18000;
 
     var loadedAt = Date.now();
     var api = apiBase();
@@ -326,7 +327,7 @@
         live = {
             mosaic: mosaic,
             mosaics: mosaic ? s.mosaics : [],
-            preloadMs: mosaic ? PRELOAD_MOSAIC_MS : PRELOAD_MS,
+            preloadMs: !mosaic ? PRELOAD_MS : per === 9 ? PRELOAD_MOSAIC_3X3_MS : PRELOAD_MOSAIC_MS,
             version: s.configVersion,
             name: s.name || '',
             per: per,

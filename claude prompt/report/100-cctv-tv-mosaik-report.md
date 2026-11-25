@@ -78,3 +78,32 @@ Script SQL yang harus dijalankan manual (berurutan):
    `-c:v h264_qsv -preset veryfast -b:v 3M -g 30` — tanpa ubah kode.
 3. Kamera ber-kualitas rekaman **Main** (1080p) ikut didekode 1080p oleh ffmpeg mosaik → beban CPU lebih besar.
 4. Gambar mosaik ±1–3 detik lebih telat dari Live.
+
+## Uji di server (2026-11-25, setelah deploy pertama)
+
+Diuji langsung ke MediaMTX (v1.21.3) + API production memakai TV uji (didaftarkan, diterima lewat SP,
+lalu dihapus lagi) dan path uji `mos_uji*` (dihapus lagi).
+
+1. **API production tidak bisa memakai API MediaMTX** — `Cctv:MtxApiBaseUrl` server = `http://192.168.8.233:9997`
+   (bukan localhost) → MediaMTX minta user `tmos`, password tidak diisi di server → ditolak. Akibat: status
+   kamera "tidak diketahui", sinkron kualitas Prompt 97 tidak pernah jalan, `stream-tokens` mosaik 503.
+   **Diperbaiki owner:** `MtxApiBaseUrl` → `http://127.0.0.1:9997` + `iisreset`. Setelahnya path `mos_…`
+   dibuat API (`stream-tokens` 200) dan status kamera terbaca (28 dari 29 path siap).
+2. **ffmpeg tidak ada di server.** Owner memasang ffmpeg 9.1 (gyan.dev essentials) di `D:\mediamtx\ffmpeg.exe`.
+   MediaMTX (Go) mencari perintah **hanya lewat PATH Windows**, bukan di folder `mediamtx.exe` → `ffmpeg`
+   tanpa path tetap gagal ("source has timed out"). Dengan path lengkap `D:/mediamtx/ffmpeg.exe` jalan.
+   Ini juga sebab `cam8_85_h264` (runOnReady di `mediamtx.yml`) tidak pernah aktif.
+3. **Quick Sync (`h264_qsv`) jalan.** Perintah mosaik sungguhan (kamera asli + `cam8_85` H.265, xstack,
+   `h264_qsv`) → path `ready`, track H264.
+4. **Waktu mulai mosaik dari nol:** 2×2 ±13 detik → ±9 detik setelah `-analyzeduration 1000000
+   -probesize 500000` per input; 3×3 ±14 detik. Persiapan halaman TV: 12 detik (2×2) / 18 detik (3×3).
+   Halaman TV `?v=100b`.
+
+Setelan server yang dibutuhkan (`appsettings.json` API, bagian `Cctv`, lalu `iisreset`):
+
+```
+"MosaicFfmpeg": "D:/mediamtx/ffmpeg.exe",
+"MosaicVideoArgs": "-c:v h264_qsv -preset veryfast -pix_fmt nv12 -b:v 3M -maxrate 3M -bufsize 6M -g 30",
+```
+
+dan di `mediamtx.yml` `runOnReady` `cam8_85` memakai `D:/mediamtx/ffmpeg.exe` (MediaMTX memuat ulang yml sendiri).
