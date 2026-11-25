@@ -202,8 +202,9 @@ public class CctvMosaicService
                 sb.Append($" -re -f lavfi -i color=c=black:s={TileW}x{TileH}:r={fps}");
             else
                 // analyzeduration/probesize kecil: ffmpeg membuka kamera satu per satu, bawaan 5 detik analisis
-                // per kamera membuat mosaik 2x2 baru siap +-13 detik.
-                sb.Append($" -rtsp_transport tcp -fflags nobuffer -analyzeduration 1000000 -probesize 500000 -use_wallclock_as_timestamps 1 -i {rtsp}/{path}");
+                // per kamera membuat mosaik 2x2 baru siap +-13 detik. Tanpa -use_wallclock_as_timestamps
+                // (uji 2026-11-25: stempel jam dinding membuat gambar tersendat).
+                sb.Append($" -rtsp_transport tcp -analyzeduration 1000000 -probesize 500000 -i {rtsp}/{path}");
         }
 
         var f = new StringBuilder();

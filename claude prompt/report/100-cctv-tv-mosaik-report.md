@@ -107,3 +107,17 @@ Setelan server yang dibutuhkan (`appsettings.json` API, bagian `Cctv`, lalu `iis
 ```
 
 dan di `mediamtx.yml` `runOnReady` `cam8_85` memakai `D:/mediamtx/ffmpeg.exe` (MediaMTX memuat ulang yml sendiri).
+
+## Glitch & encoder (2026-11-25)
+
+Di TV 3 dari 4 kotak glitch; di browser versi Quick Sync tidak bisa dibuka. Dibandingkan owner lewat
+halaman WebRTC MediaMTX (path uji, sudah dihapus): v1 (stempel jam dinding + QSV) dan v2 (QSV) gagal,
+v3 (libx264 zerolatency) lancar, **v4 (QSV `-profile:v main -bf 0 -look_ahead 0 -async_depth 1`) lancar
+dan lebih cepat**. Sebab: Quick Sync bawaan memakai B-frame, tidak didukung WebRTC. Input ffmpeg tidak lagi
+memakai `-use_wallclock_as_timestamps` / `-fflags nobuffer`. `MosaicVideoArgs` server:
+
+```
+"MosaicVideoArgs": "-c:v h264_qsv -preset veryfast -profile:v main -bf 0 -look_ahead 0 -async_depth 1 -pix_fmt nv12 -b:v 3M -maxrate 3M -bufsize 6M -g 30",
+```
+
+Juga: token mosaik menunggu path menyala (maks 20 detik) sebelum diberikan; hitung mundur di baris bawah TV.

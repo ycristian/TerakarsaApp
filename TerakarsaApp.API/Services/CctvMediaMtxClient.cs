@@ -44,7 +44,9 @@ public class CctvOptions
     // jadi alamat RTSP-nya alamat lokal MediaMTX sendiri. Perintah ffmpeg TIDAK pernah dikirim ke klien.
     public string MosaicFfmpeg { get; set; } = "ffmpeg";                    // sama dengan runOnReady _h264
     public string MosaicRtspBaseUrl { get; set; } = "rtsp://localhost:8554";
-    // Argumen encoder (tanpa spasi di dalam satu argumen). Quick Sync: "-c:v h264_qsv -preset veryfast -b:v 3M -g 30"
+    // Argumen encoder (tanpa spasi di dalam satu argumen). WAJIB tanpa B-frame (WebRTC browser/TV tidak
+    // mendukung). Quick Sync (diuji TKA001): "-c:v h264_qsv -preset veryfast -profile:v main -bf 0
+    // -look_ahead 0 -async_depth 1 -pix_fmt nv12 -b:v 3M -maxrate 3M -bufsize 6M -g 30"
     public string MosaicVideoArgs { get; set; } =
         "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -b:v 3M -maxrate 3M -bufsize 6M -g 30";
     public int MosaicFps { get; set; } = 15;
