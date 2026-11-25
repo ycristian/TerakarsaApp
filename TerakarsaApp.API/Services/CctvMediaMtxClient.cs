@@ -35,6 +35,11 @@ public class CctvOptions
     // Prompt 97: interval (detik) background service sinkron kualitas rekaman ke MediaMTX.
     public int QualitySyncSeconds { get; set; } = 30;
 
+    // Prompt 98: jaringan pabrik untuk TV CCTV (dalam/luar pabrik). Null/kosong = bawaan
+    // CctvTvNetworkResolver.DefaultLanCidrs. Sengaja tanpa nilai awal di sini: binder konfigurasi
+    // MENAMBAHKAN isi appsettings ke array yang sudah terisi, bukan menggantinya.
+    public string[]? TvLanCidrs { get; set; }
+
     public static void ApplyFallbackHost(CctvOptions o, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(o.MtxFallbackHost)) return;

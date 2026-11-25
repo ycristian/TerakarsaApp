@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>TV live CCTV 2x2</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif}
+</style>
+</helmet>
+<div style="width: 1280px; height: 720px; box-sizing: border-box; background: #0E1116; color: #F2F4F7; display: flex; flex-direction: column; gap: 6px; padding: 6px">
+<div style="flex-grow: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 6px">
+<div style="background: #232A35; border-radius: 4px; position: relative; display: flex; align-items: center; justify-content: center">
+<div style="font-size: 18px; color: #A9B2BF">[video live]</div>
+<div style="position: absolute; left: 12px; bottom: 10px; font-size: 18px; font-weight: 600; background: #0E1116; padding: 4px 10px; border-radius: 4px">cam8_60</div>
+</div>
+<div style="background: #232A35; border-radius: 4px; position: relative; display: flex; align-items: center; justify-content: center">
+<div style="font-size: 18px; color: #A9B2BF">[video live]</div>
+<div style="position: absolute; left: 12px; bottom: 10px; font-size: 18px; font-weight: 600; background: #0E1116; padding: 4px 10px; border-radius: 4px">cam8_61</div>
+</div>
+<div style="background: #232A35; border-radius: 4px; position: relative; display: flex; align-items: center; justify-content: center">
+<div style="font-size: 18px; color: #A9B2BF">[video live]</div>
+<div style="position: absolute; left: 12px; bottom: 10px; font-size: 18px; font-weight: 600; background: #0E1116; padding: 4px 10px; border-radius: 4px">cam8_62</div>
+</div>
+<div style="background: #1A1F28; border-radius: 4px; position: relative; display: flex; align-items: center; justify-content: center">
+<div style="font-size: 18px; color: #E7A75A">Kamera tidak terhubung</div>
+<div style="position: absolute; left: 12px; bottom: 10px; font-size: 18px; font-weight: 600; background: #0E1116; padding: 4px 10px; border-radius: 4px">cam8_63</div>
+</div>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; font-size: 16px; color: #C9D0DA">
+<div>Ruang Owner / Meeting</div>
+<div>Halaman 1 / 7 · ganti tiap 15 detik</div>
+<div>25 Nov 2026 · 15.30</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

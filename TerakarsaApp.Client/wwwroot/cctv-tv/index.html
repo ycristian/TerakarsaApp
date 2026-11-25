@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="id">
+<!-- Prompt 98: halaman tampilan TV CCTV. Statis (HTML + JS biasa), BUKAN Blazor: cepat dibuka di
+     WebView Android TV dan tanpa sesi login. Otorisasi per perangkat lewat api/cctv/tv/*.
+     Pemutar = js/cctvPlayer.js yang sama dengan halaman CCTV Live (WHEP lalu HLS). -->
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="robots" content="noindex" />
+    <title>Terakarsa CCTV · TV</title>
+    <link rel="stylesheet" href="cctvTv.css?v=98a" />
+</head>
+<body>
+    <!-- layar pesan: menunggu persetujuan / ditolak / dicabut / nonaktif / luar / tidak terhubung -->
+    <main id="tv-msg" class="tv-msg" hidden>
+        <div class="tv-brand">TERAKARSA · CCTV</div>
+        <div id="tv-msg-title" class="tv-msg-title"></div>
+        <div id="tv-msg-text" class="tv-msg-text"></div>
+        <div id="tv-msg-code" class="tv-msg-code" hidden></div>
+        <div id="tv-msg-foot" class="tv-msg-foot"></div>
+    </main>
+
+    <!-- live -->
+    <main id="tv-live" class="tv-live" hidden>
+        <div id="tv-grid" class="tv-grid"></div>
+        <footer class="tv-bar">
+            <div id="tv-bar-name"></div>
+            <div id="tv-bar-page"></div>
+            <div id="tv-bar-clock"></div>
+        </footer>
+    </main>
+
+    <script src="../lib/hls.js/hls.min.js"></script>
+    <script src="../js/cctvPlayer.js?v=20261125n"></script>
+    <script src="cctvTv.js?v=98a"></script>
+</body>
+</html>

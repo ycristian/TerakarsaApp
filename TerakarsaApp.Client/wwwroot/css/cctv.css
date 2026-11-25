@@ -395,3 +395,40 @@ button.cc-ico-link:disabled { opacity: .4; cursor: default; }
     display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap;
 }
 .cc-evbtn:hover { background: #F8FAFC; }
+
+/* ---------- TV CCTV (Prompt 98, halaman /cctv/tv) ---------- */
+.cc-tv-pending {
+    background: #FFF7ED; border: 1px solid #F3C98B; border-radius: 10px; padding: 16px 20px;
+    display: flex; flex-direction: column; gap: 14px;
+}
+.cc-tv-pending-h { font-size: 15px; font-weight: 600; color: #7C3A06; }
+.cc-tv-req {
+    display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center; justify-content: space-between;
+    padding-top: 12px; border-top: 1px solid #F3DDBA;
+}
+.cc-tv-req:first-of-type { border-top: 0; padding-top: 0; }
+.cc-tv-req-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cc-tv-code { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+.cc-tv-req-act { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.cc-tv-req-act .cc-btn { padding: 0 20px; font-weight: 600; }
+.cc-tv-name-inp { width: 260px; max-width: 100%; }
+.cc-tv-req-err { flex-basis: 100%; }
+.cc-tv-table-wrap { border: 0; border-radius: 0; }
+.cc-tv-form { gap: 16px; }
+.cc-tv-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.cc-tv-checks { display: flex; flex-wrap: wrap; gap: 8px 32px; align-items: flex-start; }
+.cc-tv-checks .cc-hint { max-width: 420px; }
+.cc-tv-sel { display: flex; flex-direction: column; gap: 6px; max-width: 560px; }
+.cc-tv-sel-row {
+    display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; min-height: 44px;
+    border: 1px solid var(--cc-primary); background: var(--cc-primary-soft); border-radius: 8px; font-size: 14px;
+}
+.cc-tv-sel-no { width: 24px; font-weight: 700; color: var(--cc-primary-dark); }
+.cc-tv-sel-row .cc-btn-ico { width: 36px; }
+.cc-tv-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.cc-tv-cam {
+    display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px;
+    border: 1px solid var(--cc-border); border-radius: 8px; background: #FFFFFF; cursor: pointer;
+}
+.cc-tv-cam input { width: 18px; height: 18px; flex: 0 0 auto; }
+.cc-tv-cam span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

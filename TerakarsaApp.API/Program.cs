@@ -75,6 +75,27 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 0
         }));
 
+    // Prompt 98: endpoint TV CCTV tanpa login (api/cctv/tv/*). state dipoll tiap 5-30 detik per TV
+    // + token stream per halaman -> longgar per IP. register lebih ketat (terbuka ke internet;
+    // SP juga membatasi maksimal 20 TV menunggu persetujuan).
+    options.AddPolicy("cctv-tv", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            Window = TimeSpan.FromMinutes(1),
+            PermitLimit = 120,
+            QueueLimit = 0
+        }));
+
+    options.AddPolicy("cctv-tv-register", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            Window = TimeSpan.FromMinutes(1),
+            PermitLimit = 30,
+            QueueLimit = 0
+        }));
+
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
@@ -181,6 +202,9 @@ builder.Services.AddScoped<CctvNoteService>();
 // (Cctv:QualitySyncSeconds) karena perubahan lewat API MediaMTX hilang saat MediaMTX restart.
 builder.Services.AddSingleton<CctvQualitySync>();
 builder.Services.AddHostedService<CctvQualitySyncHostedService>();
+// Prompt 98: TV CCTV (otorisasi per perangkat, pengaturan per TV) + penentu dalam/luar pabrik.
+builder.Services.AddScoped<CctvTvService>();
+builder.Services.AddSingleton<CctvTvNetworkResolver>();
 // Prompt 92: token stream (HMAC, terikat path) + proxy HLS. Client proxy TANPA timeout total
 // (stream live / rekaman bisa lama), tapi koneksi ke MediaMTX dibatasi 5 detik; redirect
 // tidak diikuti otomatis -- CctvProxyService hanya mengikuti redirect ke host yang sama

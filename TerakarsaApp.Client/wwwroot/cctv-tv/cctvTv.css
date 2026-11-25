@@ -1,0 +1,123 @@
+/* Prompt 98: halaman tampilan TV CCTV (/cctv-tv/). Latar gelap, teks besar (dibaca dari
+   jarak 3 meter di layar 1920x1080), tanpa scroll, tanpa elemen yang butuh mouse.
+   Mengikuti mockup claude prompt/cctv tv 98-99/mockup/TvOtorisasi & TvLive. */
+
+html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0E1116;
+    color: #F2F4F7;
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    cursor: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+[hidden] { display: none !important; }
+
+/* ---------- layar pesan ---------- */
+.tv-msg {
+    box-sizing: border-box;
+    height: 100vh;
+    padding: 5vh 6vw;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3.6vh;
+    text-align: center;
+}
+.tv-brand { font-size: 2.8vh; font-weight: 600; color: #A9B2BF; letter-spacing: .3vh; }
+.tv-msg-title { font-size: 6.2vh; font-weight: 700; line-height: 1.2; }
+.tv-msg-text { font-size: 3.1vh; color: #C9D0DA; max-width: 64vw; line-height: 1.5; }
+.tv-msg-code {
+    font-size: 12vh; font-weight: 700; letter-spacing: 1.1vh;
+    padding: 2.6vh 5vw; border: .3vh solid #3A4352; border-radius: 2vh;
+}
+.tv-msg-foot { font-size: 2.6vh; color: #A9B2BF; min-height: 3vh; }
+.tv-msg.is-warn .tv-msg-title { color: #E7A75A; }
+
+/* ---------- live ---------- */
+.tv-live {
+    box-sizing: border-box;
+    height: 100vh;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.tv-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    gap: 6px;
+    grid-template-columns: repeat(var(--tv-cols, 2), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--tv-cols, 2), minmax(0, 1fr));
+}
+
+.tv-cell {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    background: #232A35;
+    border-radius: 4px;
+    overflow: hidden;
+}
+.tv-cell.is-empty { background: #151A21; }
+
+/* 16:9 di dalam kotak; sisa ruang hitam (tidak terpotong) */
+.tv-cell video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000000;
+}
+
+.tv-cell-msg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2.6vh;
+    color: #A9B2BF;
+    text-align: center;
+    padding: 0 16px;
+    pointer-events: none;
+}
+.tv-cell-msg.is-off { color: #E7A75A; background: #1A1F28; }
+
+.tv-cell-name {
+    position: absolute;
+    left: 12px;
+    bottom: 10px;
+    max-width: calc(100% - 24px);
+    box-sizing: border-box;
+    font-size: 2.5vh;
+    font-weight: 600;
+    background: rgba(14, 17, 22, .85);
+    padding: 4px 10px;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.tv-cols-3 .tv-cell-name { font-size: 2vh; left: 8px; bottom: 6px; }
+.tv-cols-3 .tv-cell-msg { font-size: 2.1vh; }
+
+.tv-bar {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 24px;
+    padding: 2px 10px;
+    font-size: 2.2vh;
+    color: #C9D0DA;
+    white-space: nowrap;
+}
+.tv-bar > div { overflow: hidden; text-overflow: ellipsis; }

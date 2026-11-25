@@ -1,0 +1,10 @@
+@page "/cctv-tv"
+@inject NavigationManager Nav
+
+@* Prompt 98: halaman TV CCTV adalah file statis wwwroot/cctv-tv/index.html. Di IIS, /cctv-tv/ disajikan
+   langsung (default document) dan tidak pernah sampai ke Blazor. Dev server Blazor tidak punya
+   default document -> /cctv-tv/ jatuh ke fallback Blazor; halaman ini meneruskannya ke file statis. *@
+
+@code {
+    protected override void OnInitialized() => Nav.NavigateTo("cctv-tv/index.html", forceLoad: true, replace: true);
+}

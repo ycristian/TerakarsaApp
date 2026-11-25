@@ -1,5 +1,9 @@
-@* Bar atas module CCTV: judul + tab Live · Playback · Kamera (mockup *.dc.html).
-   ChildContent = teks ringkas di kanan bar (mis. jumlah kamera online). *@
+@using Microsoft.AspNetCore.Components.Authorization
+@inject AuthenticationStateProvider AuthStateProvider
+
+@* Bar atas module CCTV: judul + tab Live · Playback · Kamera · TV (mockup *.dc.html).
+   ChildContent = teks ringkas di kanan bar (mis. jumlah kamera online).
+   Prompt 98: tab TV hanya untuk user ber-module CCTV (API api/cctv/tv-admin juga menolak 403). *@
 
 <div class="cc-top">
     <div class="cc-top-title">CCTV</div>
@@ -7,6 +11,10 @@
         <a href="/cctv" class="@(Active == "live" ? "is-on" : "")">Live</a>
         <a href="/cctv/playback" class="@(Active == "playback" ? "is-on" : "")">Playback</a>
         <a href="/cctv/kamera" class="@(Active == "kamera" ? "is-on" : "")">Kamera</a>
+        @if (hasCctv)
+        {
+            <a href="/cctv/tv" class="@(Active == "tv" ? "is-on" : "")">TV</a>
+        }
     </nav>
     @if (ChildContent is not null)
     {
@@ -16,7 +24,15 @@
 </div>
 
 @code {
-    // live | playback | kamera
+    // live | playback | kamera | tv
     [Parameter, EditorRequired] public string Active { get; set; } = "live";
     [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool hasCctv;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        hasCctv = state.User.HasClaim("module", "CCTV");
+    }
 }

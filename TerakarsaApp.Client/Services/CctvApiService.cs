@@ -199,6 +199,52 @@ public class CctvApiService
     public Task<(bool Success, string Error, int Id)> DeleteNoteAsync(int id) =>
         Kirim(_http.DeleteAsync($"api/cctv/notes/{id}"));
 
+    // ==================== TV CCTV (Prompt 98) ====================
+
+    // null = gagal (bukan "tidak ada TV").
+    public async Task<List<CctvTvDto>?> GetTvListAsync()
+    {
+        try
+        {
+            var response = await _http.GetAsync("api/cctv/tv-admin");
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadFromJsonAsync<List<CctvTvDto>>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<CctvTvDetailDto?> GetTvAsync(int id)
+    {
+        try
+        {
+            var response = await _http.GetAsync($"api/cctv/tv-admin/{id}");
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadFromJsonAsync<CctvTvDetailDto>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public Task<(bool Success, string Error, int Id)> ApproveTvAsync(int id, string name) =>
+        Kirim(_http.PostAsJsonAsync($"api/cctv/tv-admin/{id}/approve", new CctvTvApproveRequest { Name = name }));
+
+    public Task<(bool Success, string Error, int Id)> RejectTvAsync(int id) =>
+        Kirim(_http.PostAsync($"api/cctv/tv-admin/{id}/reject", null));
+
+    public Task<(bool Success, string Error, int Id)> RevokeTvAsync(int id) =>
+        Kirim(_http.PostAsync($"api/cctv/tv-admin/{id}/revoke", null));
+
+    public Task<(bool Success, string Error, int Id)> UpdateTvAsync(int id, CctvTvSaveRequest request) =>
+        Kirim(_http.PutAsJsonAsync($"api/cctv/tv-admin/{id}", request));
+
+    public Task<(bool Success, string Error, int Id)> DeleteTvAsync(int id) =>
+        Kirim(_http.DeleteAsync($"api/cctv/tv-admin/{id}"));
+
     // ==================== bantuan ====================
 
     private static async Task<(bool Success, string Error, int Id)> Kirim(Task<HttpResponseMessage> task)

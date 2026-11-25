@@ -1,0 +1,616 @@
+@page "/cctv/tv"
+@attribute [Authorize]
+@layout TerakarsaApp.Client.Layout.CctvLayout
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using TerakarsaApp.Client.Pages.Cctv.Shared
+@using TerakarsaApp.Client.Services
+@using TerakarsaApp.Shared.Cctv
+@inject CctvApiService CctvApi
+@inject AuthenticationStateProvider AuthStateProvider
+@implements IDisposable
+
+@* Prompt 98 -- TV CCTV (mockup claude prompt/cctv tv 98-99/mockup/Main.dc.html).
+   TV (app Android TV, halaman statis /cctv-tv/) meminta otorisasi; di sini diterima / ditolak,
+   lalu diatur: nama, aktif, boleh dari luar pabrik, layout, lama ganti, kamera.
+   Daftar diperbarui sendiri tiap 10 detik selama halaman terbuka. *@
+
+<PageTitle>CCTV · TV</PageTitle>
+
+<CctvTabs Active="tv" />
+
+<div class="cc-body">
+    <div>
+        <div class="cc-h">TV CCTV</div>
+        <div class="cc-sub">TV yang boleh menampilkan CCTV tanpa login, dan apa yang tampil di tiap TV.</div>
+    </div>
+
+    @if (!hasAccess)
+    {
+        <div class="cc-banner cc-banner-err">Anda tidak punya akses module CCTV.</div>
+    }
+    else
+    {
+        @if (loadError is not null)
+        {
+            <div class="cc-banner cc-banner-err">@loadError</div>
+        }
+
+        @* ---------- menunggu persetujuan ---------- *@
+        @if (pending.Count > 0)
+        {
+            <div class="cc-tv-pending">
+                <div class="cc-tv-pending-h">Menunggu persetujuan (@pending.Count)</div>
+                @foreach (var t in pending)
+                {
+                    var tv = t;
+                    <div class="cc-tv-req">
+                        <div class="cc-tv-req-info">
+                            <div class="cc-tv-code">@tv.DisplayCode</div>
+                            <div class="cc-sub">@InfoPermintaan(tv)</div>
+                            <div class="cc-sub">Cocokkan kode ini dengan yang tampil di layar TV sebelum menerima.</div>
+                        </div>
+                        @if (approveId == tv.TvId)
+                        {
+                            <div class="cc-tv-req-act">
+                                <input class="cc-inp cc-tv-name-inp" @bind="approveName" @bind:event="oninput" maxlength="100"
+                                       placeholder="Nama TV, mis. Ruang Owner" aria-label="Nama TV" />
+                                <button type="button" class="cc-btn" disabled="@busy" @onclick="BatalTerima">Batal</button>
+                                <button type="button" class="cc-btn cc-btn-p" disabled="@busy" @onclick="() => Terima(tv)">
+                                    @(busy ? "Menyimpan..." : "Terima")
+                                </button>
+                            </div>
+                            @if (!string.IsNullOrEmpty(approveError))
+                            {
+                                <div class="cc-banner cc-banner-err cc-tv-req-err">@approveError</div>
+                            }
+                        }
+                        else
+                        {
+                            <div class="cc-tv-req-act">
+                                <button type="button" class="cc-btn" disabled="@busy" @onclick="() => Tolak(tv)">
+                                    @(rejectConfirmId == tv.TvId ? "Yakin tolak?" : "Tolak")
+                                </button>
+                                <button type="button" class="cc-btn cc-btn-p" disabled="@busy" @onclick="() => MulaiTerima(tv)">Terima</button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
+        @* ---------- TV terdaftar ---------- *@
+        <div class="cc-card">
+            <div class="cc-h">TV terdaftar</div>
+            <div class="cc-table-wrap cc-tv-table-wrap">
+                <table class="cc-table">
+                    <thead>
+                        <tr>
+                            <th>Nama</th>
+                            <th>Kode</th>
+                            <th>Akses</th>
+                            <th>Kamera</th>
+                            <th>Layout</th>
+                            <th>Ganti tiap</th>
+                            <th>Status</th>
+                            <th><span class="visually-hidden">Aksi</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (!loaded)
+                        {
+                            <tr><td colspan="8" class="cc-muted">Memuat...</td></tr>
+                        }
+                        else if (registered.Count == 0)
+                        {
+                            <tr><td colspan="8" class="cc-muted">Belum ada TV. Buka halaman TV CCTV di TV, lalu terima permintaannya di sini.</td></tr>
+                        }
+                        @foreach (var t in registered)
+                        {
+                            var tv = t;
+                            <tr class="@(form is not null && form.TvId == tv.TvId ? "is-sel" : "")">
+                                <td class="cc-strong">@(tv.Name ?? "—")</td>
+                                <td class="cc-nowrap">@tv.DisplayCode</td>
+                                <td class="cc-nowrap">@AksesText(tv.LastNetwork)</td>
+                                <td class="cc-nowrap">@(tv.AllCameras ? $"Semua ({tv.CameraCount})" : $"{tv.CameraCount} dipilih")</td>
+                                <td class="cc-nowrap">@CctvTvLayout.Label(tv.Layout)</td>
+                                <td class="cc-nowrap">@tv.RotateSeconds detik</td>
+                                <td class="cc-nowrap @StatusClass(tv)">@StatusText(tv)</td>
+                                <td style="padding:4px 14px">
+                                    @if (tv.Status == CctvTvStatus.Approved)
+                                    {
+                                        <button type="button" class="cc-btn cc-btn-link" @onclick="() => Atur(tv.TvId)">Atur</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="cc-btn cc-btn-link cc-btn-danger" disabled="@busy" @onclick="() => Hapus(tv)">
+                                            @(deleteConfirmId == tv.TvId ? "Yakin hapus?" : "Hapus")
+                                        </button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        @* ---------- pengaturan TV ---------- *@
+        @if (form is not null)
+        {
+            <div class="cc-card cc-tv-form">
+                <div class="cc-h">Pengaturan — @form.Title</div>
+
+                @if (!string.IsNullOrEmpty(formError))
+                {
+                    <div class="cc-banner cc-banner-err">@formError</div>
+                }
+
+                <div class="cc-tv-fields">
+                    <div class="cc-field">
+                        <label class="cc-label" for="tv-nama">Nama TV</label>
+                        <input id="tv-nama" class="cc-inp" @bind="form.Name" @bind:event="oninput" maxlength="100" />
+                    </div>
+                    <div class="cc-field">
+                        <label class="cc-label" for="tv-layout">Layout</label>
+                        <select id="tv-layout" class="cc-sel" @bind="form.Layout">
+                            <option value="@CctvTvLayout.Dua">2×2 (4 kamera)</option>
+                            <option value="@CctvTvLayout.Tiga">3×3 (9 kamera)</option>
+                            <option value="@CctvTvLayout.Satu">1 kamera penuh</option>
+                        </select>
+                    </div>
+                    <div class="cc-field">
+                        <label class="cc-label" for="tv-rotate">Ganti halaman tiap (detik)</label>
+                        <input id="tv-rotate" class="cc-inp" type="number" min="10" max="600" @bind="form.RotateSeconds" />
+                    </div>
+                </div>
+
+                <div class="cc-tv-checks">
+                    <label class="cc-check"><input type="checkbox" @bind="form.IsActive" /> TV aktif</label>
+                    <div>
+                        <label class="cc-check"><input type="checkbox" @bind="form.AllowExternal" /> Boleh dibuka dari luar pabrik</label>
+                        <div class="cc-hint">Dari luar pabrik gambar lebih telat dan memakai internet pabrik. Pilih kamera seperlunya.</div>
+                    </div>
+                </div>
+
+                <div class="cc-field">
+                    <div class="cc-row">
+                        <div class="cc-label cc-grow">Kamera yang tampil</div>
+                        <label class="cc-check"><input type="checkbox" @bind="form.AllCameras" /> Semua kamera (termasuk kamera baru)</label>
+                    </div>
+
+                    @if (form.AllCameras)
+                    {
+                        <div class="cc-hint">@cameras.Count kamera, urutan tampil mengikuti urutan di Master Kamera.</div>
+                    }
+                    else
+                    {
+                        @if (form.Selected.Count > 0)
+                        {
+                            <div class="cc-tv-sel">
+                                @for (var i = 0; i < form.Selected.Count; i++)
+                                {
+                                    var idx = i;
+                                    var id = form.Selected[i];
+                                    <div class="cc-tv-sel-row">
+                                        <span class="cc-tv-sel-no">@(idx + 1)</span>
+                                        <span class="cc-grow">@NamaKamera(id)</span>
+                                        <button type="button" class="cc-btn cc-btn-sm cc-btn-ico" title="Naik" aria-label="Naik"
+                                                disabled="@(idx == 0)" @onclick="() => Geser(idx, -1)">↑</button>
+                                        <button type="button" class="cc-btn cc-btn-sm cc-btn-ico" title="Turun" aria-label="Turun"
+                                                disabled="@(idx == form.Selected.Count - 1)" @onclick="() => Geser(idx, 1)">↓</button>
+                                        <button type="button" class="cc-btn cc-btn-sm cc-btn-ico" title="Lepas" aria-label="Lepas"
+                                                @onclick="() => form.Selected.RemoveAt(idx)">×</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="cc-hint">Belum ada kamera dipilih — centang kamera di bawah.</div>
+                        }
+
+                        <div class="cc-tv-cams">
+                            @foreach (var c in cameras.Where(c => !form.Selected.Contains(c.CameraId)))
+                            {
+                                var cid = c.CameraId;
+                                <label class="cc-tv-cam" @key="cid">
+                                    <input type="checkbox" checked="@false" @onchange="() => form.Selected.Add(cid)" />
+                                    <span>@c.Name</span>
+                                </label>
+                            }
+                        </div>
+                        <div class="cc-hint">Urutan tampil = urutan daftar di atas (ubah dengan ↑ ↓).</div>
+                    }
+                    <div class="cc-hint">Perubahan berlaku di TV dalam ±30 detik.</div>
+                </div>
+
+                <div class="cc-row">
+                    <button type="button" class="cc-btn cc-btn-danger" disabled="@busy" @onclick="Cabut">
+                        @(revokeConfirm ? "Yakin cabut izin?" : "Cabut izin TV ini")
+                    </button>
+                    <span class="cc-grow"></span>
+                    <button type="button" class="cc-btn" style="padding:0 18px" disabled="@busy" @onclick="TutupForm">Batal</button>
+                    <button type="button" class="cc-btn cc-btn-p" style="padding:0 24px" disabled="@busy" @onclick="Simpan">
+                        @(busy ? "Menyimpan..." : "Simpan")
+                    </button>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(toast))
+{
+    <div class="cc-toast" role="status">@toast</div>
+}
+
+@code {
+    private class FormModel
+    {
+        public int TvId { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public bool IsActive { get; set; }
+        public bool AllowExternal { get; set; }
+        public string Layout { get; set; } = CctvTvLayout.Dua;
+        public int RotateSeconds { get; set; } = 15;
+        public bool AllCameras { get; set; } = true;
+        public List<int> Selected { get; set; } = new();
+    }
+
+    private bool hasAccess = true;
+    private bool loaded;
+    private string? loadError;
+    private List<CctvTvDto> pending = new();
+    private List<CctvTvDto> registered = new();
+    private List<CctvCameraDto> cameras = new();
+
+    private int? approveId;
+    private string approveName = string.Empty;
+    private string? approveError;
+    private int? rejectConfirmId;
+    private int? deleteConfirmId;
+
+    private FormModel? form;
+    private string? formError;
+    private bool revokeConfirm;
+    private bool busy;
+
+    private string? toast;
+    private CancellationTokenSource? toastCts;
+    private System.Threading.Timer? refreshTimer;
+    private bool disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        hasAccess = state.User.HasClaim("module", "CCTV");
+        if (!hasAccess) return;
+
+        var camTask = CctvApi.GetCamerasAsync(onlyVisible: true);
+        await Muat();
+        cameras = (await camTask).Cameras;
+
+        // Permintaan baru dari TV muncul sendiri (<= 10 detik).
+        refreshTimer = new System.Threading.Timer(_ => InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            await Muat();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+    }
+
+    private async Task Muat()
+    {
+        var list = await CctvApi.GetTvListAsync();
+        if (list is null)
+        {
+            loadError = "Daftar TV gagal dimuat. Mencoba lagi otomatis...";
+            return;
+        }
+
+        loadError = null;
+        pending = list.Where(t => t.Status == CctvTvStatus.Pending).ToList();
+        registered = list.Where(t => t.Status != CctvTvStatus.Pending).ToList();
+        loaded = true;
+
+        // permintaan yang sedang diterima sudah hilang (dihapus / diterima di tab lain)
+        if (approveId.HasValue && pending.All(t => t.TvId != approveId)) BatalTerima();
+    }
+
+    // ---------- teks ----------
+
+    private static string AksesText(string? network) => network switch
+    {
+        CctvTvNetwork.Lan => "Dalam pabrik",
+        CctvTvNetwork.Internet => "Luar pabrik",
+        _ => "—"
+    };
+
+    private static string InfoPermintaan(CctvTvDto t)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(t.DeviceInfo)) parts.Add(t.DeviceInfo!);
+        var asal = t.LastNetwork == CctvTvNetwork.Lan ? "dari jaringan pabrik"
+            : t.LastNetwork == CctvTvNetwork.Internet ? "dari luar pabrik" : null;
+        if (asal is not null) parts.Add(string.IsNullOrWhiteSpace(t.LastIp) ? asal : $"{asal} ({t.LastIp})");
+        parts.Add($"meminta {Waktu(t.RequestedAt)}");
+        return string.Join(" · ", parts);
+    }
+
+    private static string Waktu(DateTime t) =>
+        t.Date == DateTime.Now.Date ? t.ToString("HH.mm") : t.ToString("d MMM HH.mm", new System.Globalization.CultureInfo("id-ID"));
+
+    private static string StatusText(CctvTvDto t) => t.Status switch
+    {
+        CctvTvStatus.Revoked => "Izin dicabut",
+        CctvTvStatus.Rejected => "Ditolak",
+        _ when !t.IsActive => "Nonaktif",
+        _ when t.IsOnline => "Online",
+        _ when t.LastSeenAt.HasValue => $"Terakhir {Waktu(t.LastSeenAt.Value)}",
+        _ => "Belum pernah terlihat"
+    };
+
+    private static string StatusClass(CctvTvDto t) => t.Status switch
+    {
+        CctvTvStatus.Revoked or CctvTvStatus.Rejected => "cc-c-offline",
+        _ when !t.IsActive => "cc-c-warn",
+        _ when t.IsOnline => "cc-c-online",
+        _ => "cc-muted"
+    };
+
+    private string NamaKamera(int id) => cameras.FirstOrDefault(c => c.CameraId == id)?.Name ?? $"Kamera #{id}";
+
+    // ---------- menunggu persetujuan ----------
+
+    private void MulaiTerima(CctvTvDto t)
+    {
+        approveId = t.TvId;
+        approveName = string.Empty;
+        approveError = null;
+        rejectConfirmId = null;
+    }
+
+    private void BatalTerima()
+    {
+        approveId = null;
+        approveName = string.Empty;
+        approveError = null;
+    }
+
+    private async Task Terima(CctvTvDto t)
+    {
+        if (string.IsNullOrWhiteSpace(approveName))
+        {
+            approveError = "Nama TV wajib diisi.";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.ApproveTvAsync(t.TvId, approveName.Trim());
+            if (!ok)
+            {
+                approveError = err;
+                return;
+            }
+
+            BatalTerima();
+            await Muat();
+            Toast($"{t.DisplayCode} diterima. TV menampilkan CCTV dalam beberapa detik.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Tolak(CctvTvDto t)
+    {
+        if (rejectConfirmId != t.TvId)
+        {
+            rejectConfirmId = t.TvId;
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.RejectTvAsync(t.TvId);
+            rejectConfirmId = null;
+            if (!ok)
+            {
+                Toast(err);
+                return;
+            }
+
+            await Muat();
+            Toast($"{t.DisplayCode} ditolak.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // ---------- TV terdaftar ----------
+
+    private async Task Hapus(CctvTvDto t)
+    {
+        if (deleteConfirmId != t.TvId)
+        {
+            deleteConfirmId = t.TvId;
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.DeleteTvAsync(t.TvId);
+            deleteConfirmId = null;
+            if (!ok)
+            {
+                Toast(err);
+                return;
+            }
+
+            if (form?.TvId == t.TvId) TutupForm();
+            await Muat();
+            Toast("TV dihapus dari daftar.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Atur(int tvId)
+    {
+        formError = null;
+        revokeConfirm = false;
+        var d = await CctvApi.GetTvAsync(tvId);
+        if (d is null)
+        {
+            Toast("TV tidak ditemukan.");
+            return;
+        }
+
+        form = new FormModel
+        {
+            TvId = d.TvId,
+            Title = d.Name ?? d.DisplayCode,
+            Name = d.Name ?? string.Empty,
+            IsActive = d.IsActive,
+            AllowExternal = d.AllowExternal,
+            Layout = d.Layout,
+            RotateSeconds = d.RotateSeconds,
+            AllCameras = d.AllCameras,
+            // hanya kamera yang masih tampil di Live (yang lain memang tidak dikirim ke TV)
+            Selected = d.Cameras.Where(c => c.IsVisible).OrderBy(c => c.SortOrder).Select(c => c.CameraId).ToList()
+        };
+    }
+
+    private void Geser(int idx, int arah)
+    {
+        if (form is null) return;
+        var to = idx + arah;
+        if (to < 0 || to >= form.Selected.Count) return;
+        (form.Selected[idx], form.Selected[to]) = (form.Selected[to], form.Selected[idx]);
+    }
+
+    private void TutupForm()
+    {
+        form = null;
+        formError = null;
+        revokeConfirm = false;
+    }
+
+    private async Task Simpan()
+    {
+        if (form is null) return;
+        formError = null;
+        revokeConfirm = false;
+
+        if (string.IsNullOrWhiteSpace(form.Name))
+        {
+            formError = "Nama TV wajib diisi.";
+            return;
+        }
+
+        if (form.RotateSeconds is < 10 or > 600)
+        {
+            formError = "Lama ganti halaman harus 10 sampai 600 detik.";
+            return;
+        }
+
+        if (!form.AllCameras && form.Selected.Count == 0)
+        {
+            formError = "Pilih minimal satu kamera, atau centang \"Semua kamera\".";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.UpdateTvAsync(form.TvId, new CctvTvSaveRequest
+            {
+                Name = form.Name.Trim(),
+                IsActive = form.IsActive,
+                AllowExternal = form.AllowExternal,
+                Layout = form.Layout,
+                RotateSeconds = form.RotateSeconds,
+                AllCameras = form.AllCameras,
+                CameraIds = form.Selected.ToList()
+            });
+
+            if (!ok)
+            {
+                formError = err;
+                return;
+            }
+
+            form = null;
+            await Muat();
+            Toast("Pengaturan TV tersimpan. Berlaku di TV dalam ±30 detik.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Cabut()
+    {
+        if (form is null) return;
+        if (!revokeConfirm)
+        {
+            revokeConfirm = true;
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.RevokeTvAsync(form.TvId);
+            revokeConfirm = false;
+            if (!ok)
+            {
+                formError = err;
+                return;
+            }
+
+            form = null;
+            await Muat();
+            Toast("Izin TV dicabut. TV berhenti menampilkan CCTV dalam ±30 detik.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void Toast(string pesan)
+    {
+        toastCts?.Cancel();
+        toastCts = new CancellationTokenSource();
+        var token = toastCts.Token;
+        toast = pesan;
+        StateHasChanged();
+
+        _ = Task.Delay(3500, token).ContinueWith(t =>
+        {
+            if (t.IsCanceled) return;
+            toast = null;
+            InvokeAsync(StateHasChanged);
+        }, TaskScheduler.Default);
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        refreshTimer?.Dispose();
+        toastCts?.Cancel();
+    }
+}

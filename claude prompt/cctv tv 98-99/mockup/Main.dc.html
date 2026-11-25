@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Admin TV CCTV</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;background:#F4F5F7;color:#1A1D21}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:12px;font-weight:600;color:#525A66;padding:10px 12px;border-bottom:1px solid #DDE1E6;white-space:nowrap}
+td{font-size:14px;padding:14px 12px;border-bottom:1px solid #ECEEF1;white-space:nowrap}
+</style>
+</helmet>
+<div style="max-width: 1180px; margin: 0 auto; padding: 32px 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; color: #525A66">CCTV / TV CCTV</div>
+<h1 style="margin: 0; font-size: 28px; font-weight: 700">TV CCTV</h1>
+<div style="font-size: 14px; color: #525A66">TV yang boleh menampilkan CCTV tanpa login, dan apa yang tampil di tiap TV.</div>
+</div>
+
+<div style="background: #FFF7ED; border: 1px solid #F3C98B; border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<div style="font-size: 15px; font-weight: 600; color: #7C3A06">Menunggu persetujuan (1)</div>
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 20px; font-weight: 700; letter-spacing: 1px">TV-7K2M</div>
+<div style="font-size: 13px; color: #525A66">Changhong · Android TV 14 · dari jaringan pabrik (192.168.9.41) · meminta 15.28</div>
+<div style="font-size: 13px; color: #525A66">Cocokkan kode ini dengan yang tampil di layar TV sebelum menerima.</div>
+</div>
+<div style="display: flex; gap: 10px">
+<button style="min-height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #C5CAD1; background: #FFFFFF; color: #1A1D21; font-size: 14px; font-weight: 600">Tolak</button>
+<button style="min-height: 44px; padding: 0 20px; border-radius: 8px; border: 0; background: #1D4ED8; color: #FFFFFF; font-size: 14px; font-weight: 600">Terima</button>
+</div>
+</div>
+</div>
+
+<div style="background: #FFFFFF; border: 1px solid #DDE1E6; border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 15px; font-weight: 600">TV terdaftar</div>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th>Nama</th><th>Kode</th><th>Akses</th><th>Kamera</th><th>Layout</th><th>Ganti tiap</th><th>Status</th><th></th></tr></thead>
+<tbody>
+<tr><td style="font-weight: 600">Ruang Owner / Meeting</td><td>TV-3F9A</td><td>Dalam pabrik</td><td>Semua (27)</td><td>2×2</td><td>15 detik</td><td style="color: #136B3A; font-weight: 600">Online</td><td><a href="#atur">Atur</a></td></tr>
+<tr><td style="font-weight: 600">[CONTOH] TV di luar pabrik</td><td>TV-Q81C</td><td>Luar pabrik</td><td>6 dipilih</td><td>2×2</td><td>20 detik</td><td style="color: #525A66">Terakhir 09.12</td><td><a href="#atur">Atur</a></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div id="atur" style="background: #FFFFFF; border: 1px solid #DDE1E6; border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 20px">
+<div style="font-size: 15px; font-weight: 600">Pengaturan — Ruang Owner / Meeting</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #525A66">Nama TV
+<input value="Ruang Owner / Meeting" style="min-height: 44px; padding: 0 12px; border: 1px solid #C5CAD1; border-radius: 8px; font-size: 14px; font-family: inherit; color: #1A1D21">
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #525A66">Layout
+<select style="min-height: 44px; padding: 0 12px; border: 1px solid #C5CAD1; border-radius: 8px; font-size: 14px; font-family: inherit; color: #1A1D21"><option>2×2 (4 kamera)</option><option>3×3 (9 kamera)</option><option>1 kamera penuh</option></select>
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #525A66">Ganti halaman tiap (detik)
+<input type="number" value="15" style="min-height: 44px; padding: 0 12px; border: 1px solid #C5CAD1; border-radius: 8px; font-size: 14px; font-family: inherit; color: #1A1D21">
+</label>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 24px">
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px"><input type="checkbox" checked style="width: 20px; height: 20px">TV aktif</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px"><input type="checkbox" style="width: 20px; height: 20px">Boleh dibuka dari luar pabrik</label>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div style="font-size: 14px; font-weight: 600">Kamera yang tampil</div>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px"><input type="checkbox" checked style="width: 20px; height: 20px">Semua kamera (termasuk kamera baru)</label>
+</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px">
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_60</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_61</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_62</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_63</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_64</label>
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #DDE1E6; border-radius: 8px"><input type="checkbox" checked style="width: 18px; height: 18px">cam8_65</label>
+<div style="display: flex; align-items: center; font-size: 14px; min-height: 44px; padding: 0 12px; color: #525A66">… 21 kamera lain</div>
+</div>
+<div style="font-size: 13px; color: #525A66">Urutan tampil mengikuti urutan di Master Kamera. Perubahan berlaku di TV dalam ±30 detik.</div>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between">
+<button style="min-height: 44px; padding: 0 20px; border-radius: 8px; border: 1px solid #C5CAD1; background: #FFFFFF; color: #A12020; font-size: 14px; font-weight: 600">Cabut izin TV ini</button>
+<button style="min-height: 44px; padding: 0 24px; border-radius: 8px; border: 0; background: #1D4ED8; color: #FFFFFF; font-size: 14px; font-weight: 600">Simpan</button>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1060}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
