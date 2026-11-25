@@ -15,7 +15,10 @@
     var POLL_ERROR_MS = 10000;      // server tidak terjangkau
     var LIVE_FAILS_BEFORE_SCREEN = 3;   // live tetap jalan selama gagal poll < 3x berturut-turut
     var FETCH_TIMEOUT_MS = 10000;
-    var FIRST_VIDEO_MAX_MS = 8000;  // hitungan halaman mulai paling lambat 8 detik setelah dibuka
+    // 2026-11-25: hitungan halaman mulai setelah SEMUA kamera online di halaman itu tampil (atau
+    // menyerah: tidak ada sinyal / tidak didukung), paling lambat 20 detik setelah halaman dibuka.
+    // Dulu: video pertama / 8 detik -- di TV kamera lain masih "Menyambung…" saat halaman sudah ganti.
+    var PAGE_WAIT_MAX_MS = 20000;
     var TOKEN_CHECK_MS = 30000;
     var TOKEN_REFRESH_BEFORE_MS = 2 * 60 * 1000;   // sama dengan Live.razor
     var RELOAD_AFTER_MS = 6 * 60 * 60 * 1000;      // muat ulang tiap 6 jam (memori WebView)
@@ -283,6 +286,7 @@
         live.cams.forEach(function (c) { if (baru[c.cameraId]) c.online = !!baru[c.cameraId].online; });
         mulaiYangBelum(live.view);
         if (live.next) mulaiYangBelum(live.next);
+        if (!live.paused && semuaSiap(live.view)) mulaiHitung(live.view.gen);   // kamera yang ditunggu jadi offline
 
         // Tidak pernah berganti halaman -> muat ulang 6 jam dilakukan di sini.
         if (live.pages.length <= 1 && Date.now() - loadedAt > RELOAD_AFTER_MS) location.reload();
@@ -348,6 +352,7 @@
             requesting: {},
             expiry: {},
             playing: false,
+            ready: {},          // kamera yang sudah tampil / menyerah (untuk mulai hitungan)
             el: document.createElement('div')
         };
         v.el.className = 'tv-grid tv-cols-' + L.cols + (siap ? ' is-prep' : '');
@@ -407,11 +412,11 @@
         mulaiYangBelum(v);
         tandai();
         if (L.pages.length > 1 && !L.paused) {
-            if (v.playing) {
-                mulaiHitung(v.gen);   // halaman yang disiapkan sudah tampil gambarnya
+            if (semuaSiap(v)) {
+                mulaiHitung(v.gen);   // halaman yang disiapkan sudah tampil semua gambarnya
             } else {
                 var gen = v.gen;
-                L.firstTimer = setTimeout(function () { mulaiHitung(gen); }, FIRST_VIDEO_MAX_MS);
+                L.firstTimer = setTimeout(function () { mulaiHitung(gen); }, PAGE_WAIT_MAX_MS);
             }
         }
     }
@@ -520,17 +525,29 @@
         if (state === 'playing') {
             setCellMsg(v, id, null);
             v.playing = true;
-            if (v === live.view) mulaiHitung(gen);
+            v.ready[id] = true;
         } else if (state === 'retrying') {
             setCellMsg(v, id, 'Menyambung ulang…', false);
         } else if (state === 'nosignal') {
             setCellMsg(v, id, 'Kamera tidak terhubung', true);
+            v.ready[id] = true;   // menyerah dulu -- jangan menahan pergantian halaman
         } else if (state === 'unsupported') {
             setCellMsg(v, id, 'Video tidak didukung perangkat ini', true);
+            v.ready[id] = true;
         }
+        if (v === live.view && semuaSiap(v)) mulaiHitung(gen);
     }
 
-    // Hitungan waktu halaman: mulai saat video pertama tampil atau paling lambat 8 detik.
+    // Semua kamera online di view ini sudah tampil (atau menyerah). Kamera offline tidak ditunggu.
+    function semuaSiap(v) {
+        for (var i = 0; i < v.cams.length; i++) {
+            var c = v.cams[i];
+            if (c.online && !v.ready[c.cameraId]) return false;
+        }
+        return true;
+    }
+
+    // Hitungan waktu halaman: mulai saat semua kamera tampil, paling lambat PAGE_WAIT_MAX_MS.
     // Halaman berikutnya disiapkan PRELOAD_MS sebelum waktunya ganti.
     function mulaiHitung(gen) {
         var L = live;
