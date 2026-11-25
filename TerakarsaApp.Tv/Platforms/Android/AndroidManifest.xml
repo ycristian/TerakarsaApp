@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prompt 99: app Android TV "Terakarsa CCTV".
+     Izin HANYA INTERNET + ACCESS_NETWORK_STATE (cek jaringan berubah). Tanpa kamera, mikrofon,
+     lokasi, Bluetooth.
+     leanback & touchscreen required="false": app tampil di launcher Android TV / Google TV, tapi
+     tetap bisa dipasang di perangkat lain (uji di HP / emulator).
+     usesCleartextTraffic: alamat lokal pabrik memakai http://.
+     banner 320x180 (drawable-xhdpi/tv_banner.png) = kartu app di launcher TV. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+	<application android:allowBackup="false" android:icon="@mipmap/appicon"
+	             android:roundIcon="@mipmap/appicon_round" android:supportsRtl="true"
+	             android:banner="@drawable/tv_banner"
+	             android:usesCleartextTraffic="true"
+	             android:label="Terakarsa CCTV"></application>
+
+	<uses-permission android:name="android.permission.INTERNET" />
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+	<uses-feature android:name="android.software.leanback" android:required="false" />
+	<uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+</manifest>

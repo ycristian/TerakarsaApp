@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<!-- Prompt 99: app Android TV "Terakarsa CCTV" — pembungkus WebView layar penuh untuk halaman
+	     statis /cctv-tv/ (Prompt 98). Semua tampilan & logika CCTV ada di web; app hanya:
+	     identitas perangkat (uid + rahasia), pilihan alamat server lokal/publik, menu Back, dan
+	     layar "tidak bisa terhubung".
+
+	     ANDROID SAJA, UI code-only (tanpa XAML). SENGAJA TIDAK didaftarkan di TerakarsaApp.slnx
+	     (alasan sama dengan TerakarsaApp.Mobile: build harian tidak boleh butuh workload android).
+	     Build terpisah:
+	       dotnet build TerakarsaApp.Tv -v q
+	-->
+
+	<PropertyGroup>
+		<TargetFrameworks>net10.0-android</TargetFrameworks>
+
+		<OutputType>Exe</OutputType>
+		<RootNamespace>TerakarsaApp.Tv</RootNamespace>
+		<UseMaui>true</UseMaui>
+		<SingleProject>true</SingleProject>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+
+		<ApplicationTitle>Terakarsa CCTV</ApplicationTitle>
+		<ApplicationId>id.terakarsa.tv</ApplicationId>
+
+		<ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+		<ApplicationVersion>1</ApplicationVersion>
+
+		<!-- Minimum Android 8.0 (API 26). TV owner: Changhong, Android TV OS 14. -->
+		<SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+
+		<AndroidPackageFormat Condition="'$(Configuration)' == 'Release'">apk</AndroidPackageFormat>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- Icon & splash: huruf T + titik rekam merah di latar gelap (sama dengan layar TV). -->
+		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#0E1116" />
+		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#0E1116" BaseSize="128,128" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+	</ItemGroup>
+
+	<!-- Signing release: signing.local.json (gitignored) di folder ini; kalau tidak ada, memakai
+	     ..\TerakarsaApp.Mobile\signing.local.json (keystore yang sama dengan app Terakarsa).
+	     Format: lihat signing.example.json. -->
+	<PropertyGroup>
+		<_TvSigningFile Condition="Exists('$(MSBuildProjectDirectory)\signing.local.json')">$(MSBuildProjectDirectory)\signing.local.json</_TvSigningFile>
+		<_TvSigningFile Condition="'$(_TvSigningFile)' == '' AND Exists('$(MSBuildProjectDirectory)\..\TerakarsaApp.Mobile\signing.local.json')">$(MSBuildProjectDirectory)\..\TerakarsaApp.Mobile\signing.local.json</_TvSigningFile>
+	</PropertyGroup>
+
+	<Target Name="TerakarsaTvRequireSigning" BeforeTargets="BeforeBuild" Condition="'$(Configuration)' == 'Release' AND '$(_TvSigningFile)' == ''">
+		<Error Text="Build Release TerakarsaApp.Tv ditolak: signing.local.json tidak ditemukan (TerakarsaApp.Tv\signing.local.json atau TerakarsaApp.Mobile\signing.local.json). Salin signing.example.json lalu isi path keystore + password. Lihat TerakarsaApp.Tv\README.md." />
+	</Target>
+
+	<Target Name="TerakarsaTvReadSigning" BeforeTargets="BeforeBuild" Condition="'$(Configuration)' == 'Release' AND '$(_TvSigningFile)' != ''">
+		<PropertyGroup>
+			<_SigningJson>$([System.IO.File]::ReadAllText('$(_TvSigningFile)'))</_SigningJson>
+			<AndroidKeyStore>true</AndroidKeyStore>
+			<AndroidSigningKeyStore>$([System.Text.RegularExpressions.Regex]::Match($(_SigningJson), '"keystore"\s*:\s*"([^"]*)"').Groups[1].Value)</AndroidSigningKeyStore>
+			<AndroidSigningStorePass>$([System.Text.RegularExpressions.Regex]::Match($(_SigningJson), '"storePassword"\s*:\s*"([^"]*)"').Groups[1].Value)</AndroidSigningStorePass>
+			<AndroidSigningKeyAlias>$([System.Text.RegularExpressions.Regex]::Match($(_SigningJson), '"keyAlias"\s*:\s*"([^"]*)"').Groups[1].Value)</AndroidSigningKeyAlias>
+			<AndroidSigningKeyPass>$([System.Text.RegularExpressions.Regex]::Match($(_SigningJson), '"keyPassword"\s*:\s*"([^"]*)"').Groups[1].Value)</AndroidSigningKeyPass>
+		</PropertyGroup>
+	</Target>
+
+</Project>
