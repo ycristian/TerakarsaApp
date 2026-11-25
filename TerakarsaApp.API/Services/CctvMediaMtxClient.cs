@@ -308,6 +308,28 @@ public class CctvMediaMtxClient
     // ==================== Prompt 100: path mosaik TV (konfigurasi lewat API) ====================
     // Hanya mengubah konfigurasi di memori MediaMTX (mediamtx.yml tidak ditulis). Isi perintah tidak di-log.
 
+    //   GET /v3/paths/get/{name} -> path sedang aktif dan "ready" (sudah ada video masuk)?
+    public async Task<bool> PathReadyAsync(string name, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/paths/get/{Uri.EscapeDataString(name)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return false;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            return doc.RootElement.TryGetProperty("ready", out var r) && r.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return false;
+        }
+    }
+
     //   GET /v3/config/paths/get/{name} -> Ok / NotFound / ...
     public async Task<CctvMtxCallOutcome> ConfigPathExistsAsync(string name, CancellationToken ct = default)
     {

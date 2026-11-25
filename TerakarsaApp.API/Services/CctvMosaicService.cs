@@ -122,6 +122,46 @@ public class CctvMosaicService
         return true;
     }
 
+    // "Bangunkan" path mosaik sebelum token diserahkan ke TV: ffmpeg butuh +-9 detik (2x2) / 14 detik (3x3)
+    // untuk membuka semua kamera. Tanpa ini pemutar TV menyerah di WebRTC (batas 10 detik) lalu jatuh ke
+    // HLS (+ beberapa detik lagi) -> halaman yang disiapkan belum tampil saat waktunya ganti.
+    // Pemicu = satu permintaan HLS ke MediaMTX (pembaca -> runOnDemand jalan); muxer HLS itu tetap memegang
+    // sumber +-60 detik (hlsMuxerCloseAfter), cukup sampai TV tersambung. true = sudah ready.
+    private static readonly HttpClient WarmHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,       // cookieCheck HLS MediaMTX (host yang sama)
+        UseCookies = true,
+        ConnectTimeout = TimeSpan.FromSeconds(5),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    })
+    { Timeout = TimeSpan.FromSeconds(30) };
+
+    public async Task<bool> WarmAsync(CctvMediaMtxClient mtx, string path, TimeSpan maxWait, CancellationToken ct)
+    {
+        if (!CctvMosaicRules.IsMosaicPath(path) || !CctvPathRules.IsValidPath(path)) return false;
+        if (await mtx.PathReadyAsync(path, ct)) return true;
+
+        using var picuCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var url = $"{_options.MtxHlsBaseUrl.TrimEnd('/')}/{path}/index.m3u8";
+        var picu = WarmHttp.GetAsync(url, picuCts.Token);
+
+        try
+        {
+            var batas = DateTime.UtcNow + maxWait;
+            while (DateTime.UtcNow < batas)
+            {
+                await Task.Delay(500, ct);
+                if (await mtx.PathReadyAsync(path, ct)) return true;
+            }
+            return false;
+        }
+        finally
+        {
+            picuCts.Cancel();
+            try { using var _ = await picu; } catch (Exception) { /* dibatalkan / timeout: tidak masalah */ }
+        }
+    }
+
     // Path mosaik di MediaMTX yang tidak dipakai > 60 menit dihapus. Nama yang belum dikenal (mis. API
     // baru restart) diberi masa tenggang dulu, supaya mosaik yang sedang ditonton tidak terputus.
     public async Task CleanupAsync(CctvMediaMtxClient mtx, CancellationToken ct)

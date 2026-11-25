@@ -32,6 +32,8 @@
     // Diukur di TKA001 (Quick Sync): 2x2 siap +-9 detik, 3x3 +-14 detik -> disiapkan lebih awal.
     var PRELOAD_MOSAIC_MS = 12000;
     var PRELOAD_MOSAIC_3X3_MS = 18000;
+    // API menunggu video gabungan menyala (maks 20 detik) sebelum memberi token.
+    var MOSAIC_TOKEN_TIMEOUT_MS = 30000;
 
     var loadedAt = Date.now();
     var api = apiBase();
@@ -102,9 +104,10 @@
 
     // ---------- HTTP ----------
     // Hasil: { status, ok, data } -- data = JSON atau teks. Gagal jaringan / timeout = reject.
-    function panggil(method, path, body) {
+    // timeoutMs opsional: token video gabungan menunggu server menyalakan videonya (Prompt 100).
+    function panggil(method, path, body, timeoutMs) {
         var ctl = typeof AbortController === 'function' ? new AbortController() : null;
-        var timer = ctl ? setTimeout(function () { ctl.abort(); }, FETCH_TIMEOUT_MS) : null;
+        var timer = ctl ? setTimeout(function () { ctl.abort(); }, timeoutMs || FETCH_TIMEOUT_MS) : null;
         var opt = {
             method: method,
             headers: { 'X-Tv-Device': dev.uid, 'X-Tv-Secret': dev.secret },
@@ -350,7 +353,9 @@
             firstTimer: null,
             rotateTimer: null,
             preloadTimer: null,
-            tokenTimer: setInterval(perbaruiToken, TOKEN_CHECK_MS)
+            tokenTimer: setInterval(perbaruiToken, TOKEN_CHECK_MS),
+            switchAt: null,                         // kapan halaman berganti (hitung mundur)
+            barTimer: setInterval(function () { tulisBar(); }, 1000)
         };
 
         mode = 'live';
@@ -366,6 +371,7 @@
         clearTimeout(live.rotateTimer);
         clearTimeout(live.preloadTimer);
         clearInterval(live.tokenTimer);
+        clearInterval(live.barTimer);
         live = null;
         try { window.cctvPlayer.stopAll(); } catch (e) { }
         el.stage.innerHTML = '';
@@ -432,6 +438,7 @@
         clearTimeout(L.rotateTimer);
         clearTimeout(L.preloadTimer);
         L.counting = false;
+        L.switchAt = null;
 
         var lama = L.view;
         var v;
@@ -549,7 +556,7 @@
         if (v.started.m || v.requesting.m) return;
 
         v.requesting.m = true;
-        panggil('POST', '/api/cctv/tv/stream-tokens', { mosaicPaths: [v.mosaicPath] })
+        panggil('POST', '/api/cctv/tv/stream-tokens', { mosaicPaths: [v.mosaicPath] }, MOSAIC_TOKEN_TIMEOUT_MS)
             .then(function (r) {
                 delete v.requesting.m;
                 if (live !== L || viewDariGen(v.gen) !== v) return;
@@ -678,6 +685,8 @@
         var L = live;
         if (!L || !L.view || L.view.gen !== gen || L.counting || L.paused || L.pages.length <= 1) return;
         L.counting = true;
+        L.switchAt = Date.now() + L.rotateMs;   // hitung mundur di baris bawah
+        tulisBar();
         clearTimeout(L.firstTimer);
         L.rotateTimer = setTimeout(function () {
             if (live === L && L.view && L.view.gen === gen) geser(1);
@@ -719,7 +728,8 @@
         });
         if (ids.length + mos.length === 0) return;
 
-        panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids, mosaicPaths: mos })
+        panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids, mosaicPaths: mos },
+            mos.length ? MOSAIC_TOKEN_TIMEOUT_MS : FETCH_TIMEOUT_MS)
             .then(function (r) {
                 if (live !== L || viewDariGen(v.gen) !== v) return;
                 if (r.status === 401 || r.status === 403) { poll(); return; }
@@ -763,7 +773,9 @@
             el.barPage.textContent = hal + ' · Dijeda · OK = layar penuh · Back = lanjut';
         } else {
             el.barPage.textContent = L.pages.length > 1
-                ? hal + ' · ganti tiap ' + Math.round(L.rotateMs / 1000) + ' detik · OK = jeda'
+                ? hal + ' · ' + (L.counting && L.switchAt
+                    ? 'ganti dalam ' + Math.max(0, Math.ceil((L.switchAt - Date.now()) / 1000)) + ' detik'
+                    : 'menyiapkan…') + ' · OK = jeda'
                 : hal + ' · OK = pilih kamera';
         }
     }

@@ -163,6 +163,10 @@ public class CctvTvDeviceController : ControllerBase
                 if (!await _mosaic.EnsureAsync(_mtx, plan, ct))
                     return StatusCode(StatusCodes.Status503ServiceUnavailable, "Server rekaman tidak terjangkau.");
 
+                // Tunggu video gabungan menyala (maks 20 detik) supaya TV langsung tersambung lewat WebRTC.
+                // Belum menyala pun token tetap diberikan -- pemutar TV mencoba ulang sendiri.
+                await _mosaic.WarmAsync(_mtx, plan.Path, TimeSpan.FromSeconds(20), ct);
+
                 var (token, expiresAt) = _tokens.Create(plan.Path, _systemUserId);
                 hasil.Add(new CctvTvStreamTokenDto { CameraId = 0, Path = plan.Path, Token = token, ExpiresAt = expiresAt });
             }
