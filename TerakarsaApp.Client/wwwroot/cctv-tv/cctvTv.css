@@ -136,3 +136,21 @@ html, body {
     opacity: 0;
     pointer-events: none;
 }
+
+/* Remote (2026-11-25): kamera yang disorot saat dijeda, dan satu kamera layar penuh. */
+.tv-cell.is-sel::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 6px solid #F5C451;
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 3;
+}
+.tv-grid.has-full .tv-cell.is-full {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    border-radius: 0;
+}
+.tv-grid.has-full .tv-cell.is-full .tv-cell-name { font-size: 3vh; left: 16px; bottom: 14px; }

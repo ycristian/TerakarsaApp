@@ -4,7 +4,8 @@
 // - TV meminta otorisasi (register), admin menerima di Terakarsa -> CCTV -> TV.
 // - Live: grid 1 / 2x2 / 3x3, halaman berganti tiap rotateSeconds. Pemutar = cctvPlayer.js yang
 //   sama dengan halaman Live (WHEP lalu HLS); TIDAK ada pemutar kedua di sini.
-// - Hanya live. Tanpa audio. Tanpa elemen yang butuh mouse (remote: kiri/kanan, OK).
+// - Hanya live. Tanpa audio. Tanpa elemen yang butuh mouse. Remote: kiri/kanan = halaman, OK = jeda
+//   + pilih kamera, OK lagi = layar penuh, Back = mundur satu langkah (lihat bagian "remote").
 (function () {
     'use strict';
 
@@ -309,6 +310,10 @@
             preload: pages.length > 1 && per * 2 <= PRELOAD_MAX_STREAMS,
             view: null,
             next: null,
+            // remote: OK = jeda + sorot kamera (sel = indeks di halaman), OK lagi = layar penuh
+            paused: false,
+            sel: 0,
+            full: false,
             counting: false,
             firstTimer: null,
             rotateTimer: null,
@@ -399,12 +404,9 @@
         L.view = v;
         buangView(lama);
 
-        el.barPage.textContent = L.pages.length > 1
-            ? 'Halaman ' + (i + 1) + ' / ' + L.pages.length + ' · ganti tiap ' + Math.round(L.rotateMs / 1000) + ' detik'
-            : 'Halaman 1 / 1';
-
         mulaiYangBelum(v);
-        if (L.pages.length > 1) {
+        tandai();
+        if (L.pages.length > 1 && !L.paused) {
             if (v.playing) {
                 mulaiHitung(v.gen);   // halaman yang disiapkan sudah tampil gambarnya
             } else {
@@ -532,7 +534,7 @@
     // Halaman berikutnya disiapkan PRELOAD_MS sebelum waktunya ganti.
     function mulaiHitung(gen) {
         var L = live;
-        if (!L || !L.view || L.view.gen !== gen || L.counting || L.pages.length <= 1) return;
+        if (!L || !L.view || L.view.gen !== gen || L.counting || L.paused || L.pages.length <= 1) return;
         L.counting = true;
         clearTimeout(L.firstTimer);
         L.rotateTimer = setTimeout(function () {
@@ -592,15 +594,163 @@
     jam();
     setInterval(jam, 10000);
 
-    // ---------- remote ----------
+    // ---------- remote: jeda, sorot kamera, layar penuh (2026-11-25) ----------
+    // Berganti otomatis : ← → halaman lain · OK = jeda + sorot kamera
+    // Dijeda           : panah = pindah sorotan (di tepi kiri/kanan: halaman sebelah) · OK = layar penuh
+    //                    Back = lanjut berganti otomatis
+    // Layar penuh      : ← → kamera sebelum/berikutnya · Back = kembali ke grid (tetap dijeda)
+    // Layar penuh = kotak kamera yang sudah tersambung diperbesar -> instan, tanpa sambung ulang.
+
+    function tulisBar() {
+        var L = live;
+        if (!L || !L.view) return;
+        var hal = 'Halaman ' + (L.view.page + 1) + ' / ' + L.pages.length;
+        if (L.full) {
+            el.barPage.textContent = 'Layar penuh · ← → kamera lain · Back = kembali ke grid';
+        } else if (L.paused) {
+            el.barPage.textContent = hal + ' · Dijeda · OK = layar penuh · Back = lanjut';
+        } else {
+            el.barPage.textContent = L.pages.length > 1
+                ? hal + ' · ganti tiap ' + Math.round(L.rotateMs / 1000) + ' detik · OK = jeda'
+                : hal + ' · OK = pilih kamera';
+        }
+    }
+
+    // Terapkan sorotan / layar penuh ke grid yang tampil.
+    function tandai() {
+        var L = live;
+        if (!L || !L.view) return;
+        var n = L.view.cams.length;
+        if (L.sel >= n) L.sel = Math.max(0, n - 1);
+        if (L.sel < 0) L.sel = 0;
+        if (n === 0) L.full = false;
+        var cells = L.view.el.children;
+        for (var k = 0; k < cells.length; k++) {
+            cells[k].classList.toggle('is-sel', L.paused && !L.full && k === L.sel);
+            cells[k].classList.toggle('is-full', L.full && k === L.sel);
+        }
+        L.view.el.classList.toggle('has-full', L.full);
+        tulisBar();
+    }
+
+    // OK saat berganti otomatis: hentikan hitungan & buang halaman yang sedang disiapkan.
+    function jeda() {
+        var L = live;
+        if (!L || !L.view) return;
+        L.paused = true;
+        L.full = false;
+        L.sel = 0;
+        L.counting = false;
+        clearTimeout(L.firstTimer);
+        clearTimeout(L.rotateTimer);
+        clearTimeout(L.preloadTimer);
+        buangView(L.next);
+        L.next = null;
+        tandai();
+    }
+
+    // Back saat dijeda: lanjut berganti otomatis, hitungan halaman ini mulai dari awal.
+    function lanjut() {
+        var L = live;
+        if (!L || !L.view) return;
+        L.paused = false;
+        L.full = false;
+        L.counting = false;
+        tandai();
+        mulaiHitung(L.view.gen);
+    }
+
+    function pindahSorot(dx, dy) {
+        var L = live;
+        var n = L.view.cams.length;
+        var cols = L.cols;
+        if (dy) {
+            var t = L.sel + dy * cols;
+            if (n > 0 && t >= 0 && t < n) { L.sel = t; tandai(); }
+            return;
+        }
+        var col = L.sel % cols;
+        var keluar = n === 0 || col + dx < 0 || col + dx >= cols || L.sel + dx >= n;
+        if (!keluar) {
+            L.sel += dx;
+            tandai();
+            return;
+        }
+        if (L.pages.length <= 1) return;
+        // tepi kiri/kanan grid -> halaman sebelah, baris yang sama (dirapikan tandai())
+        var baris = Math.floor(L.sel / cols);
+        L.sel = dx > 0 ? baris * cols : baris * cols + cols - 1;
+        var N = L.pages.length;
+        bukaHalaman(((L.view.page + dx) % N + N) % N, true);
+    }
+
+    function layarPenuh() {
+        var L = live;
+        if (!L || !L.view || L.view.cams.length === 0) return;
+        L.full = true;
+        tandai();
+    }
+
+    // Layar penuh: kamera sebelum/berikutnya dari SEMUA kamera TV (pindah halaman bila perlu).
+    function kameraLain(arah) {
+        var L = live;
+        var total = L.cams.length;
+        if (total < 2) return;
+        var idx = L.view.page * L.per + L.sel;
+        var t = ((idx + arah) % total + total) % total;
+        var hal = Math.floor(t / L.per);
+        L.sel = t % L.per;
+        if (hal !== L.view.page) bukaHalaman(hal, true);
+        else tandai();
+    }
+
+    // Back: true = ditangani halaman (keluar layar penuh / lanjut); false = app boleh buka menu.
+    // Dipanggil app Android (TvPage) lewat evaluateJavascript, dan tombol Esc/Backspace di browser.
+    function backTv() {
+        var L = live;
+        if (mode !== 'live' || !L || !L.view) return false;
+        if (L.full) { L.full = false; tandai(); return true; }
+        if (L.paused) { lanjut(); return true; }
+        return false;
+    }
+    window.cctvTvBack = backTv;
+
     document.addEventListener('keydown', function (e) {
         var key = e.key;
         var ok = key === 'Enter' || key === ' ' || e.keyCode === 13 || e.keyCode === 23;
-        if (mode === 'live' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-            e.preventDefault();
-            geser(key === 'ArrowLeft' ? -1 : 1);   // hitungan waktu diulang di halaman baru
+        var panah = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+
+        if (key === 'Escape' || key === 'Backspace' || key === 'GoBack' || key === 'BrowserBack') {
+            if (backTv()) e.preventDefault();
             return;
         }
+
+        if (mode === 'live' && live && live.view) {
+            var L = live;
+            if (L.full) {
+                if (panah) {
+                    e.preventDefault();
+                    if (panah[0]) kameraLain(panah[0]);
+                } else if (ok) {
+                    e.preventDefault();
+                }
+                return;
+            }
+            if (L.paused) {
+                if (panah) { e.preventDefault(); pindahSorot(panah[0], panah[1]); }
+                else if (ok) { e.preventDefault(); layarPenuh(); }
+                return;
+            }
+            if (panah && panah[0]) {
+                e.preventDefault();
+                geser(panah[0]);   // hitungan waktu diulang di halaman baru
+            } else if (ok) {
+                e.preventDefault();
+                jeda();
+            }
+            return;
+        }
+
         if (ok && (mode === 'rejected' || mode === 'revoked')) {
             e.preventDefault();
             mintaUlang();

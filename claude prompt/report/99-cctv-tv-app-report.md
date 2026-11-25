@@ -115,3 +115,7 @@ Prasyarat: Prompt 98 sudah ter-deploy (SQL dijalankan, API + Client).
   dialihkan `TvPageRedirect.razor`. `/cctv-tv/index.html` disajikan langsung (diuji: 200, halaman TV).
   `web.config` server tidak diubah.
 - APK terbaru: `publish\TerakarsaApp.Tv\terakarsa-tv-3-1.2.apk`.
+- **1.3 (versionCode 4)** — tombol Back ditanyakan dulu ke halaman web (`window.cctvTvBack()`,
+  batas 1 detik); halaman memakainya untuk keluar dari layar penuh / melanjutkan pergantian yang
+  dijeda, selain itu menu app. Halaman TV (`cctvTv.js?v=98d`): OK = jeda + sorot kamera, OK lagi =
+  satu kamera layar penuh, ← → di layar penuh = kamera lain. APK: `terakarsa-tv-4-1.3.apk`.

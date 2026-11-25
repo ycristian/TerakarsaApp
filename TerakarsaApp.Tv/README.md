@@ -4,7 +4,7 @@ Pembungkus **WebView layar penuh** untuk halaman TV CCTV `/cctv-tv/index.html` (
 dan logika CCTV ada di web; app hanya menyimpan identitas TV, memilih alamat server, dan
 menyediakan menu tombol Back.
 
-- Package id `id.terakarsa.tv` · nama "Terakarsa CCTV" · versi 1.2 (versionCode 3)
+- Package id `id.terakarsa.tv` · nama "Terakarsa CCTV" · versi 1.3 (versionCode 4)
 - Android TV / Google TV, minimum Android 8.0 (API 26), `net10.0-android`, UI code-only
 - Tanpa login user. TV diotorisasi dari **Terakarsa → CCTV → TV**.
 - Izin: hanya Internet dan status jaringan.
@@ -29,7 +29,7 @@ Format file: `signing.example.json`.
 powershell -ExecutionPolicy Bypass -File TerakarsaApp.Tv\publish-apk.ps1
 ```
 
-Hasil: `publish\TerakarsaApp.Tv\terakarsa-tv-3-1.2.apk` (di root repo). `-Folder D:\Rilis` untuk
+Hasil: `publish\TerakarsaApp.Tv\terakarsa-tv-4-1.3.apk` (di root repo). `-Folder D:\Rilis` untuk
 menyalin APK ke folder lain.
 
 ## Pasang di TV (USB)
@@ -71,6 +71,12 @@ Kalau data app dihapus / SecureStorage rusak, TV membuat identitas baru dan perl
 
 ## Remote
 
-- Kiri / kanan: halaman kamera sebelumnya / berikutnya.
-- OK: minta ulang otorisasi (di layar ditolak / izin dicabut).
-- Back: menu **Kembali ke CCTV · Muat ulang · Pengaturan server · Keluar**.
+| Keadaan | Kiri / kanan | Atas / bawah | OK | Back |
+|---|---|---|---|---|
+| Berganti otomatis | halaman sebelumnya / berikutnya | — | jeda + sorot kamera | menu app |
+| Dijeda (kotak kuning) | pindah sorotan; di tepi grid → halaman sebelah | pindah sorotan | kamera itu layar penuh | lanjut berganti otomatis |
+| Satu kamera layar penuh | kamera sebelumnya / berikutnya | — | — | kembali ke grid (tetap dijeda) |
+| Ditolak / izin dicabut | — | — | minta ulang otorisasi | menu app |
+
+Menu app (Back): **Kembali ke CCTV · Muat ulang · Pengaturan server · Keluar**.
+Di browser (uji): Esc / Backspace = Back.

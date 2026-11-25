@@ -314,11 +314,60 @@ public class TvPage : ContentPage
 
     // ==================== menu Back ====================
 
-    private void BackDitekan() => Dispatcher.Dispatch(() =>
+    // Back: menu terbuka -> tutup. Selain itu tanya halaman web dulu (window.cctvTvBack): halaman
+    // memakai Back untuk keluar dari layar penuh satu kamera / melanjutkan pergantian halaman yang
+    // dijeda. Halaman tidak memakainya (atau tidak menjawab dalam 1 detik) -> buka menu.
+    private bool _tanyaBack;
+
+    private void BackDitekan() => Dispatcher.Dispatch(async () =>
     {
-        if (_menuLayer.IsVisible) TutupMenu();
-        else BukaMenu();
+        if (_menuLayer.IsVisible)
+        {
+            TutupMenu();
+            return;
+        }
+
+        if (_tanyaBack) return;
+        _tanyaBack = true;
+        try
+        {
+            if (await HalamanPakaiBackAsync()) return;
+            BukaMenu();
+        }
+        finally
+        {
+            _tanyaBack = false;
+        }
     });
+
+    private async Task<bool> HalamanPakaiBackAsync()
+    {
+        var web = _native;
+        if (web is null || _gagal || _errorLayer.IsVisible || !TvServerResolver.IsAllowedUrl(_urlHalaman)) return false;
+
+        var hasil = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            web.EvaluateJavascript("(window.cctvTvBack && window.cctvTvBack()) ? 'ya' : 'tidak'",
+                new JsHasil(s => hasil.TrySetResult(s)));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        var selesai = await Task.WhenAny(hasil.Task, Task.Delay(1000));
+        return selesai == hasil.Task && (hasil.Task.Result ?? string.Empty).Contains("ya", StringComparison.Ordinal);
+    }
+
+    private sealed class JsHasil : Java.Lang.Object, Android.Webkit.IValueCallback
+    {
+        private readonly Action<string?> _selesai;
+
+        public JsHasil(Action<string?> selesai) => _selesai = selesai;
+
+        public void OnReceiveValue(Java.Lang.Object? value) => _selesai(value?.ToString());
+    }
 
     private void BukaMenu()
     {
