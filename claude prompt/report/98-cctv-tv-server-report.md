@@ -5,7 +5,7 @@
 | Tanggal | 2026-11-25 |
 | Branch | `feature/bundle-anak` |
 | Build | `dotnet build TerakarsaApp.slnx -v q` — **sukses** (0 error) |
-| SQL | **belum dijalankan** ke database mana pun (lihat "Menyimpang") |
+| SQL | **sudah dijalankan owner** (2026-11-25): `alter_98_cctv_tv.sql` lalu `sp_98_cctv_tv.sql` |
 | Uji runtime | **belum diuji** — API/Client tidak dijalankan dari sini (aturan repo) |
 
 ## 1. Hasil inspeksi §0
@@ -86,7 +86,7 @@ Script SQL yang harus dijalankan manual (berurutan):
 
 | # | Butir | Hasil |
 |---|---|---|
-| 1 | Build sukses; script SQL aman dua kali | Build **lulus**. SQL **belum diuji** — eksekusi ke `TKA001/TerakarsaDB` ditolak oleh pengaman sesi ini (dianggap menyentuh DB yang mungkin production). Ditulis idempotent: tabel/index dicek `OBJECT_ID`/`sys.indexes`, SP `CREATE OR ALTER`. |
+| 1 | Build sukses; script SQL aman dua kali | Build **lulus**. SQL **dijalankan owner** (sesi ini tidak bisa mengeksekusi ke `TKA001/TerakarsaDB`); uji jalan-dua-kali belum dikonfirmasi. Ditulis idempotent: tabel/index dicek `OBJECT_ID`/`sys.indexes`, SP `CREATE OR ALTER`. |
 | 2 | `/cctv-tv/` → menunggu persetujuan; muncul di `/cctv/tv` ≤ 10 detik | Belum diuji (butuh API jalan). Kode: auto-refresh admin tiap 10 detik. |
 | 3 | Terima → TV live ≤ 5 detik | Belum diuji. Kode: poll pending tiap 5 detik. |
 | 4 | Ubah layout/lama ganti/kamera → TV ikut ≤ 30 detik | Belum diuji. Kode: poll live tiap 30 detik, `configVersion` berubah → susun ulang dari halaman 1. |
@@ -113,7 +113,7 @@ Script SQL yang harus dijalankan manual (berurutan):
 
 ## 5. Menyimpang dari prompt / keputusan sendiri
 
-- **SQL belum dieksekusi** ke database (lihat butir 1). Seri 91–94 menjalankan script ke
+- **SQL dijalankan owner, bukan dari sesi ini** (lihat butir 1). Seri 91–94 menjalankan script ke
   `TKA001/TerakarsaDB`; di sesi ini perintah itu ditolak pengaman, jadi script hanya ditulis.
 - **`created_by` TV** memakai `Station:SystemUserId` apa adanya (tidak ada key `Cctv:TvSystemUserId`
   atau user sistem baru) — sesuai §0 "TV memakai cara yang sama".
@@ -134,7 +134,7 @@ Script SQL yang harus dijalankan manual (berurutan):
 
 ## 6. Temuan yang perlu diputuskan Ivander
 
-1. **Jalankan SQL** di DB target (sesi ini tidak bisa).
+1. ~~Jalankan SQL di DB target~~ — sudah dijalankan owner 2026-11-25.
 2. **`Cctv:TvLanCidrs` default `192.168.8.0/22`** = 192.168.8.0–192.168.11.255. Kalau TV di pabrik
    memakai subnet lain (mis. hotspot), tambahkan di appsettings server. Request dari Tailscale
    (100.64.0.0/10) saat ini dianggap **luar** pabrik.
