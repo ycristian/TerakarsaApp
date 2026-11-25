@@ -73,12 +73,15 @@ public class CctvMosaicService
                 inputs.Add(c is { Online: true } && CctvPathRules.IsValidPath(c.MtxPath) ? c.MtxPath : null);
             }
 
-            var kunci = layout + "|" + string.Join("|", inputs.Select(p => p ?? "-"));
+            // Nama = hash dari perintah ffmpeg lengkap (layout, kamera per kotak, encoder, opsi). Perintah berubah
+            // (mis. MosaicVideoArgs diganti) -> nama baru, jadi path lama di MediaMTX tidak terpakai lagi.
+            const string Tanda = "{NAMA}";
+            var perintah = Perintah(cols, inputs, Tanda);
             var nama = CctvMosaicRules.Prefix +
-                       Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kunci)))[..12];
+                       Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(perintah)))[..12];
 
             hasil.Add(new CctvMosaicPlan(page, nama, halaman.Select(c => c.CameraId).ToList(),
-                Perintah(cols, inputs, nama)));
+                perintah.Replace(Tanda, nama, StringComparison.Ordinal)));
         }
 
         return hasil;

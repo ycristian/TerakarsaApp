@@ -37,6 +37,19 @@ public class CctvMosaicPlanTests
     }
 
     [Fact]
+    public void Nama_berubah_kalau_encoder_berubah()
+    {
+        var lain = new CctvMosaicService(
+            Options.Create(new CctvOptions { MosaicVideoArgs = "-c:v h264_qsv -bf 0 -g 30" }),
+            NullLogger<CctvMosaicService>.Instance);
+        var a = Svc().Plan("2X2", Kamera(4))[0];
+        var b = lain.Plan("2X2", Kamera(4))[0];
+        Assert.NotEqual(a.Path, b.Path);
+        Assert.Contains("h264_qsv", b.Command);
+        Assert.DoesNotContain("{NAMA}", b.Command);
+    }
+
+    [Fact]
     public void Kamera_offline_dan_slot_kosong_jadi_kotak_hitam()
     {
         var plan = Svc().Plan("2X2", Kamera(3, offline: 2))[0];
