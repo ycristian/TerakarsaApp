@@ -63,7 +63,7 @@ html, body {
     display: grid;
     gap: 6px;
     grid-template-columns: repeat(var(--tv-cols, 2), minmax(0, 1fr));
-    grid-template-rows: repeat(var(--tv-cols, 2), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--tv-rows, 2), minmax(0, 1fr));
 }
 
 .tv-cell {

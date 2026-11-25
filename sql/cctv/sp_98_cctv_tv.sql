@@ -13,7 +13,8 @@
                         tidak tampil tidak pernah ikut.
 
    Pesan yang dibedakan API memakai prefix DITOLAK| (lihat CLAUDE.md).
-   Jalankan sql/cctv/alter_98_cctv_tv.sql lebih dulu.
+   Jalankan sql/cctv/alter_98_cctv_tv.sql lalu alter_98b_cctv_tv_options.sql lebih dulu
+   (kolom preload_next, stream_mode, layout 1X2).
    Idempotent: CREATE OR ALTER.
    ============================================================= */
 
@@ -31,10 +32,12 @@ CREATE OR ALTER PROCEDURE cctv.SIS_Tv_Manage
     @Name          NVARCHAR(100) = NULL,
     @IsActive      BIT = NULL,
     @AllowExternal BIT = NULL,
-    @Layout        VARCHAR(5) = NULL,      -- 1 | 2X2 | 3X3
+    @Layout        VARCHAR(5) = NULL,      -- 1 | 1X2 | 2X2 | 3X3
     @RotateSeconds INT = NULL,             -- 10..600
     @AllCameras    BIT = NULL,
     @CameraIds     NVARCHAR(MAX) = NULL,   -- UPDATE: JSON array id kamera BERURUTAN, mis. [12,5,7]
+    @PreloadNext   BIT = NULL,             -- UPDATE (alter_98b): siapkan halaman berikutnya; NULL = 1
+    @StreamMode    VARCHAR(4) = NULL,      -- UPDATE (alter_98b): AUTO | HLS; NULL = AUTO
     @Ip            VARCHAR(45) = NULL,     -- REGISTER / SEEN
     @Network       VARCHAR(8) = NULL,      -- REGISTER / SEEN: LAN | INTERNET
     @UserId        INT = NULL
@@ -46,6 +49,7 @@ BEGIN
     SET @Name       = NULLIF(LTRIM(RTRIM(ISNULL(@Name, N''))), N'');
     SET @DeviceInfo = NULLIF(LTRIM(RTRIM(ISNULL(@DeviceInfo, N''))), N'');
     SET @Layout     = NULLIF(UPPER(LTRIM(RTRIM(ISNULL(@Layout, '')))), '');
+    SET @StreamMode = ISNULL(NULLIF(UPPER(LTRIM(RTRIM(ISNULL(@StreamMode, '')))), ''), 'AUTO');
     SET @Ip         = NULLIF(LTRIM(RTRIM(ISNULL(@Ip, ''))), '');
     IF @Network NOT IN ('LAN', 'INTERNET') SET @Network = NULL;
 
@@ -294,9 +298,9 @@ BEGIN
             RETURN;
         END
 
-        IF @Layout IS NULL OR @Layout NOT IN ('1', '2X2', '3X3')
+        IF @Layout IS NULL OR @Layout NOT IN ('1', '1X2', '2X2', '3X3')
         BEGIN
-            RAISERROR('Layout harus 1, 2x2, atau 3x3.', 16, 1);
+            RAISERROR('Layout harus 1, 1x2, 2x2, atau 3x3.', 16, 1);
             RETURN;
         END
 
@@ -309,6 +313,13 @@ BEGIN
         SET @IsActive      = ISNULL(@IsActive, 1);
         SET @AllowExternal = ISNULL(@AllowExternal, 0);
         SET @AllCameras    = ISNULL(@AllCameras, 1);
+        SET @PreloadNext   = ISNULL(@PreloadNext, 1);
+
+        IF @StreamMode NOT IN ('AUTO', 'HLS')
+        BEGIN
+            RAISERROR('Jalur video harus Otomatis atau HLS.', 16, 1);
+            RETURN;
+        END
 
         DECLARE @cams TABLE (camera_id INT PRIMARY KEY, sort_order INT NOT NULL);
 
@@ -356,6 +367,8 @@ BEGIN
             layout         = @Layout,
             rotate_seconds = @RotateSeconds,
             all_cameras    = @AllCameras,
+            preload_next   = @PreloadNext,
+            stream_mode    = @StreamMode,
             updated_at     = SYSDATETIME(),
             updated_by     = @UserId
         WHERE tv_id = @TvId;
@@ -429,6 +442,8 @@ BEGIN
         t.layout         AS Layout,
         t.rotate_seconds AS RotateSeconds,
         t.all_cameras    AS AllCameras,
+        t.preload_next   AS PreloadNext,
+        t.stream_mode    AS StreamMode,
         CASE WHEN t.all_cameras = 1 THEN @visible
              ELSE (SELECT COUNT(*)
                    FROM cctv.tv_device_cameras dc
@@ -469,6 +484,8 @@ BEGIN
         t.layout         AS Layout,
         t.rotate_seconds AS RotateSeconds,
         t.all_cameras    AS AllCameras,
+        t.preload_next   AS PreloadNext,
+        t.stream_mode    AS StreamMode,
         CASE WHEN t.all_cameras = 1 THEN @visible
              ELSE (SELECT COUNT(*)
                    FROM cctv.tv_device_cameras dc
@@ -524,6 +541,8 @@ BEGIN
         t.layout         AS Layout,
         t.rotate_seconds AS RotateSeconds,
         t.all_cameras    AS AllCameras,
+        t.preload_next   AS PreloadNext,
+        t.stream_mode    AS StreamMode,
         t.last_ip        AS LastIp,
         t.last_network   AS LastNetwork,
         DATEDIFF(SECOND, t.last_seen_at, SYSDATETIME()) AS SecondsSinceSeen

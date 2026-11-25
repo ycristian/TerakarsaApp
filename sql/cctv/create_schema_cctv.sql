@@ -168,11 +168,16 @@ CREATE TABLE cctv.tv_devices(
  allow_external bit not null constraint DF_cctv_tv_devices_allow_external default 0,
  layout varchar(3) not null
    constraint DF_cctv_tv_devices_layout default '2X2'
-   constraint CK_cctv_tv_devices_layout check (layout in ('1', '2X2', '3X3')),
+   constraint CK_cctv_tv_devices_layout check (layout in ('1', '1X2', '2X2', '3X3')),
  rotate_seconds int not null
    constraint DF_cctv_tv_devices_rotate_seconds default 15
    constraint CK_cctv_tv_devices_rotate_seconds check (rotate_seconds between 10 and 600),
  all_cameras bit not null constraint DF_cctv_tv_devices_all_cameras default 1,
+ -- alter_98b: halaman berikutnya disiapkan 5 detik sebelum ganti; jalur video AUTO (WebRTC dulu) / HLS
+ preload_next bit not null constraint DF_cctv_tv_devices_preload_next default 1,
+ stream_mode varchar(4) not null
+   constraint DF_cctv_tv_devices_stream_mode default 'AUTO'
+   constraint CK_cctv_tv_devices_stream_mode check (stream_mode in ('AUTO', 'HLS')),
  device_info nvarchar(200) null,            -- merek/model/versi Android dari app
  last_seen_at datetime2 null,
  last_ip varchar(45) null,
@@ -190,6 +195,27 @@ CREATE TABLE cctv.tv_devices(
  constraint CK_cctv_tv_devices_uid check (len(device_uid) = 32 AND device_uid NOT LIKE '%[^0-9a-f]%'),
  constraint CK_cctv_tv_devices_code check (display_code LIKE 'TV-[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]')
 );
+GO
+
+-- Database lama (tabel dibuat sebelum alter_98b) -- lihat sql/cctv/alter_98b_cctv_tv_options.sql.
+IF EXISTS (SELECT 1 FROM sys.check_constraints
+           WHERE name = 'CK_cctv_tv_devices_layout' AND parent_object_id = OBJECT_ID('cctv.tv_devices')
+             AND definition NOT LIKE '%1X2%')
+    ALTER TABLE cctv.tv_devices DROP CONSTRAINT CK_cctv_tv_devices_layout;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = 'CK_cctv_tv_devices_layout' AND parent_object_id = OBJECT_ID('cctv.tv_devices'))
+    ALTER TABLE cctv.tv_devices ADD CONSTRAINT CK_cctv_tv_devices_layout
+        CHECK (layout IN ('1', '1X2', '2X2', '3X3'));
+GO
+IF COL_LENGTH('cctv.tv_devices', 'preload_next') IS NULL
+    ALTER TABLE cctv.tv_devices ADD preload_next bit NOT NULL
+        CONSTRAINT DF_cctv_tv_devices_preload_next DEFAULT 1;
+GO
+IF COL_LENGTH('cctv.tv_devices', 'stream_mode') IS NULL
+    ALTER TABLE cctv.tv_devices ADD stream_mode varchar(4) NOT NULL
+        CONSTRAINT DF_cctv_tv_devices_stream_mode DEFAULT 'AUTO'
+        CONSTRAINT CK_cctv_tv_devices_stream_mode CHECK (stream_mode IN ('AUTO', 'HLS'));
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_tv_devices_uid' AND object_id = OBJECT_ID('cctv.tv_devices'))

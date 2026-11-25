@@ -156,6 +156,7 @@
                         <select id="tv-layout" class="cc-sel" @bind="form.Layout">
                             <option value="@CctvTvLayout.Dua">2×2 (4 kamera)</option>
                             <option value="@CctvTvLayout.Tiga">3×3 (9 kamera)</option>
+                            <option value="@CctvTvLayout.DuaSamping">1×2 (2 kamera berdampingan)</option>
                             <option value="@CctvTvLayout.Satu">1 kamera penuh</option>
                         </select>
                     </div>
@@ -170,6 +171,23 @@
                     <div>
                         <label class="cc-check"><input type="checkbox" @bind="form.AllowExternal" /> Boleh dibuka dari luar pabrik</label>
                         <div class="cc-hint">Dari luar pabrik gambar lebih telat dan memakai internet pabrik. Pilih kamera seperlunya.</div>
+                    </div>
+                </div>
+
+                @* alter_98b: untuk TV yang hanya kuat memutar sedikit video sekaligus *@
+                <div class="cc-tv-fields">
+                    <div class="cc-field">
+                        <label class="cc-label" for="tv-stream">Jalur video</label>
+                        <select id="tv-stream" class="cc-sel" @bind="form.StreamMode">
+                            <option value="@CctvTvStreamMode.Auto">Otomatis (WebRTC dulu, cadangan HLS)</option>
+                            <option value="@CctvTvStreamMode.Hls">HLS saja</option>
+                        </select>
+                        <div class="cc-hint">Coba "HLS saja" kalau di TV sebagian kotak terus "Menyambung…". Dari luar pabrik selalu HLS.</div>
+                    </div>
+                    <div class="cc-field">
+                        <span class="cc-label">Pergantian halaman</span>
+                        <label class="cc-check"><input type="checkbox" @bind="form.PreloadNext" /> Siapkan halaman berikutnya 5 detik sebelum ganti</label>
+                        <div class="cc-hint">Halaman ganti tanpa jeda, tapi selama 5 detik video di TV jadi dua kali lipat. Matikan untuk TV yang hanya bisa memutar sedikit video sekaligus.</div>
                     </div>
                 </div>
 
@@ -256,6 +274,8 @@
         public string Layout { get; set; } = CctvTvLayout.Dua;
         public int RotateSeconds { get; set; } = 15;
         public bool AllCameras { get; set; } = true;
+        public bool PreloadNext { get; set; } = true;
+        public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
         public List<int> Selected { get; set; } = new();
     }
 
@@ -487,6 +507,8 @@
             Layout = d.Layout,
             RotateSeconds = d.RotateSeconds,
             AllCameras = d.AllCameras,
+            PreloadNext = d.PreloadNext,
+            StreamMode = d.StreamMode,
             // hanya kamera yang masih tampil di Live (yang lain memang tidak dikirim ke TV)
             Selected = d.Cameras.Where(c => c.IsVisible).OrderBy(c => c.SortOrder).Select(c => c.CameraId).ToList()
         };
@@ -542,6 +564,8 @@
                 Layout = form.Layout,
                 RotateSeconds = form.RotateSeconds,
                 AllCameras = form.AllCameras,
+                PreloadNext = form.PreloadNext,
+                StreamMode = form.StreamMode,
                 CameraIds = form.Selected.ToList()
             });
 

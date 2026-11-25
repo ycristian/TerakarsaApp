@@ -21,12 +21,14 @@ public static class CctvTvStatus
 public static class CctvTvLayout
 {
     public const string Satu = "1";
+    public const string DuaSamping = "1X2";   // 2 kamera berdampingan (TV yang hanya kuat 2 video)
     public const string Dua = "2X2";
     public const string Tiga = "3X3";
 
     public static int PerPage(string? layout) => layout switch
     {
         Satu => 1,
+        DuaSamping => 2,
         Tiga => 9,
         _ => 4
     };
@@ -34,9 +36,17 @@ public static class CctvTvLayout
     public static string Label(string? layout) => layout switch
     {
         Satu => "1 kamera",
+        DuaSamping => "1×2",
         Tiga => "3×3",
         _ => "2×2"
     };
+}
+
+// Jalur video TV (kolom stream_mode, alter_98b).
+public static class CctvTvStreamMode
+{
+    public const string Auto = "AUTO";   // jaringan pabrik: WebRTC dulu, cadangan HLS; luar pabrik: HLS
+    public const string Hls = "HLS";     // selalu HLS
 }
 
 public static class CctvTvNetwork
@@ -70,6 +80,8 @@ public class CctvTvStateResponse
     public string? Name { get; set; }
     public string? Layout { get; set; }
     public int? RotateSeconds { get; set; }
+    public bool? PreloadNext { get; set; }
+    public string? StreamMode { get; set; }
     public string? ConfigVersion { get; set; }
     public List<CctvTvCameraDto>? Cameras { get; set; }
 }
@@ -112,6 +124,8 @@ public class CctvTvDto
     public string Layout { get; set; } = CctvTvLayout.Dua;
     public int RotateSeconds { get; set; }
     public bool AllCameras { get; set; }
+    public bool PreloadNext { get; set; } = true;
+    public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
     public int CameraCount { get; set; }
     public string? DeviceInfo { get; set; }
     public DateTime? LastSeenAt { get; set; }
@@ -149,6 +163,8 @@ public class CctvTvSaveRequest
     public string Layout { get; set; } = CctvTvLayout.Dua;
     public int RotateSeconds { get; set; } = 15;
     public bool AllCameras { get; set; } = true;
+    public bool PreloadNext { get; set; } = true;
+    public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
     // urutan tampil = urutan di list (dipakai hanya kalau AllCameras = false)
     public List<int> CameraIds { get; set; } = new();
 }

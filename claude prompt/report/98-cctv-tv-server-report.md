@@ -145,3 +145,17 @@ Script SQL yang harus dijalankan manual (berurutan):
 4. **Rate limit `cctv-tv` 120/menit per IP.** Banyak TV di luar pabrik di belakang satu IP publik
    (mis. satu kantor) masih cukup untuk ±10 TV; naikkan kalau perlu.
 5. `appsettings.json` server production: tambahkan `TvLanCidrs` kalau file server tidak ikut ter-deploy (kosong = bawaan yang sama).
+
+## 7. Tambahan setelah laporan (2026-11-25, permintaan owner)
+
+- Persiapan halaman berikutnya 5 detik sebelum ganti (grid tak terlihat, lalu ditukar), juga untuk 3×3.
+- Hitungan halaman mulai setelah semua kamera online tampil / menyerah, paling lambat 20 detik
+  (menggantikan "video pertama / 8 detik").
+- Remote: OK = jeda + sorot kamera, OK lagi = layar penuh, ← → di layar penuh = kamera lain,
+  Back mundur satu langkah (`window.cctvTvBack()`, dipanggil app TV 1.3).
+- TV di lapangan hanya menampilkan 2 dari 4 kamera (sisanya "Menyambung…" terus). Untuk diuji:
+  [alter_98b_cctv_tv_options.sql](../../sql/cctv/alter_98b_cctv_tv_options.sql) menambah layout
+  `1X2` (2 kamera berdampingan), `stream_mode` (`AUTO` / `HLS` saja), dan `preload_next`
+  (saklar persiapan halaman) per TV; SP di [sp_98_cctv_tv.sql](../../sql/cctv/sp_98_cctv_tv.sql)
+  diperbarui. Kalau tetap gagal: rencana video mosaik dari server (prompt tersendiri).
+- Halaman TV sekarang `cctvTv.js?v=98f`.

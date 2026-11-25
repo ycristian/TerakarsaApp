@@ -56,6 +56,8 @@ public class CctvTvService
         public string Layout { get; set; } = CctvTvLayout.Dua;
         public int RotateSeconds { get; set; }
         public bool AllCameras { get; set; }
+        public bool PreloadNext { get; set; } = true;
+        public string StreamMode { get; set; } = CctvTvStreamMode.Auto;
         public string? LastIp { get; set; }
         public string? LastNetwork { get; set; }
         public int? SecondsSinceSeen { get; set; }
@@ -122,6 +124,8 @@ public class CctvTvService
                 Layout = reader.GetString(reader.GetOrdinal("Layout")),
                 RotateSeconds = reader.GetInt32(reader.GetOrdinal("RotateSeconds")),
                 AllCameras = reader.GetBoolean(reader.GetOrdinal("AllCameras")),
+                PreloadNext = reader.GetBoolean(reader.GetOrdinal("PreloadNext")),
+                StreamMode = reader.GetString(reader.GetOrdinal("StreamMode")),
                 LastIp = Str(reader, "LastIp"),
                 LastNetwork = Str(reader, "LastNetwork"),
                 SecondsSinceSeen = Int(reader, "SecondsSinceSeen")
@@ -170,7 +174,8 @@ public class CctvTvService
     {
         var sb = new StringBuilder();
         sb.Append(row.Name).Append('|').Append(row.Layout).Append('|')
-          .Append(row.RotateSeconds.ToString(CultureInfo.InvariantCulture));
+          .Append(row.RotateSeconds.ToString(CultureInfo.InvariantCulture)).Append('|')
+          .Append(row.PreloadNext ? '1' : '0').Append('|').Append(row.StreamMode);
         foreach (var c in row.Cameras)
             sb.Append('|').Append(c.CameraId.ToString(CultureInfo.InvariantCulture)).Append(':').Append(c.Name);
 
@@ -209,6 +214,8 @@ public class CctvTvService
                 Layout = reader.GetString(reader.GetOrdinal("Layout")),
                 RotateSeconds = reader.GetInt32(reader.GetOrdinal("RotateSeconds")),
                 AllCameras = reader.GetBoolean(reader.GetOrdinal("AllCameras")),
+                PreloadNext = reader.GetBoolean(reader.GetOrdinal("PreloadNext")),
+                StreamMode = reader.GetString(reader.GetOrdinal("StreamMode")),
                 CameraCount = reader.GetInt32(reader.GetOrdinal("CameraCount")),
                 DeviceInfo = Str(reader, "DeviceInfo"),
                 LastSeenAt = Dt(reader, "LastSeenAt"),
@@ -262,10 +269,12 @@ public class CctvTvService
         ManageAsync(
             @"EXEC cctv.SIS_Tv_Manage @Action = 'UPDATE', @TvId = @TvId, @Name = @Name, @IsActive = @IsActive,
                 @AllowExternal = @AllowExternal, @Layout = @Layout, @RotateSeconds = @RotateSeconds,
-                @AllCameras = @AllCameras, @CameraIds = @CameraIds, @UserId = @UserId",
+                @AllCameras = @AllCameras, @CameraIds = @CameraIds, @PreloadNext = @PreloadNext,
+                @StreamMode = @StreamMode, @UserId = @UserId",
             P("@TvId", tvId), P("@Name", r.Name), P("@IsActive", r.IsActive), P("@AllowExternal", r.AllowExternal),
             P("@Layout", r.Layout), P("@RotateSeconds", r.RotateSeconds), P("@AllCameras", r.AllCameras),
-            P("@CameraIds", JsonSerializer.Serialize(r.CameraIds ?? new List<int>())), P("@UserId", userId));
+            P("@CameraIds", JsonSerializer.Serialize(r.CameraIds ?? new List<int>())), P("@PreloadNext", r.PreloadNext),
+            P("@StreamMode", r.StreamMode), P("@UserId", userId));
 
     // ==================== bantuan ====================
 

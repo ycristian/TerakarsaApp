@@ -272,7 +272,7 @@
     var genSeq = 0;
 
     function perHalaman(layout) {
-        return layout === '1' ? 1 : layout === '3X3' ? 9 : 4;
+        return layout === '1' ? 1 : layout === '1X2' ? 2 : layout === '3X3' ? 9 : 4;
     }
 
     function tampilLive(s) {
@@ -307,11 +307,13 @@
             name: s.name || '',
             per: per,
             cols: per === 1 ? 1 : per === 9 ? 3 : 2,
+            rows: per <= 2 ? 1 : per === 9 ? 3 : 2,          // 1X2 = 2 kolom x 1 baris
+            hlsOnly: s.streamMode === 'HLS',                 // jalur video dari pengaturan TV
             rotateMs: Math.max(10, s.rotateSeconds || 15) * 1000,
             cams: cams,
             pages: pages,
             // persiapan halaman berikutnya hanya kalau total stream saat bertumpuk masih wajar
-            preload: pages.length > 1 && per * 2 <= PRELOAD_MAX_STREAMS,
+            preload: s.preloadNext !== false && pages.length > 1 && per * 2 <= PRELOAD_MAX_STREAMS,
             view: null,
             next: null,
             // remote: OK = jeda + sorot kamera (sel = indeks di halaman), OK lagi = layar penuh
@@ -357,6 +359,7 @@
         };
         v.el.className = 'tv-grid tv-cols-' + L.cols + (siap ? ' is-prep' : '');
         v.el.style.setProperty('--tv-cols', String(L.cols));
+        v.el.style.setProperty('--tv-rows', String(L.rows));
         renderGrid(L, v);
         el.stage.appendChild(v.el);
         return v;
@@ -504,7 +507,7 @@
         var path = encodeURIComponent(t.path);
         var hlsUrl = api + '/api/cctv/hls/' + path + '/index.m3u8';
         // WebRTC hanya di jaringan pabrik (media WebRTC langsung TV <-> server); dari luar langsung HLS.
-        var whep = network === 'LAN' ? api + '/api/cctv/whep/' + path : null;
+        var whep = network === 'LAN' && !live.hlsOnly ? api + '/api/cctv/whep/' + path : null;
         window.cctvPlayer.start(vid, hlsUrl, t.token, jembatan(v.gen), id, whep);
     }
 

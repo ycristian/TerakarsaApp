@@ -81,6 +81,8 @@ public class CctvTvDeviceController : ControllerBase
             hasil.Name = row.Name;
             hasil.Layout = row.Layout;
             hasil.RotateSeconds = row.RotateSeconds;
+            hasil.PreloadNext = row.PreloadNext;
+            hasil.StreamMode = row.StreamMode;
             hasil.ConfigVersion = CctvTvService.ConfigVersion(row);
             hasil.Cameras = row.Cameras.Select(c =>
             {
