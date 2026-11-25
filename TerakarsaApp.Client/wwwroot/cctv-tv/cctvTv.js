@@ -18,6 +18,11 @@
     var TOKEN_CHECK_MS = 30000;
     var TOKEN_REFRESH_BEFORE_MS = 2 * 60 * 1000;   // sama dengan Live.razor
     var RELOAD_AFTER_MS = 6 * 60 * 60 * 1000;      // muat ulang tiap 6 jam (memori WebView)
+    // 2026-11-25: halaman berikutnya disiapkan (stream tersambung di belakang layar) 5 detik sebelum
+    // ganti -> tanpa jeda "Menyambung…". Selama itu stream bertumpuk (halaman ini + berikutnya);
+    // hanya dilakukan bila totalnya <= PRELOAD_MAX_STREAMS (2x2 = 8 ya, 3x3 = 18 tidak: decoder TV).
+    var PRELOAD_MS = 5000;
+    var PRELOAD_MAX_STREAMS = 9;
 
     var loadedAt = Date.now();
     var api = apiBase();
@@ -31,7 +36,7 @@
         msgCode: document.getElementById('tv-msg-code'),
         msgFoot: document.getElementById('tv-msg-foot'),
         live: document.getElementById('tv-live'),
-        grid: document.getElementById('tv-grid'),
+        stage: document.getElementById('tv-stage'),
         barName: document.getElementById('tv-bar-name'),
         barPage: document.getElementById('tv-bar-page'),
         barClock: document.getElementById('tv-bar-clock')
@@ -254,6 +259,10 @@
     }
 
     // ---------- live ----------
+    // Satu "view" = satu halaman kamera dalam satu elemen grid sendiri. Yang tampil = live.view.
+    // Halaman berikutnya disiapkan (live.next) PRELOAD_MS sebelum waktunya ganti, di grid tak
+    // terlihat (opacity 0) di bawah grid yang tampil: stream-nya sudah tersambung saat ditukar,
+    // jadi tidak ada jeda "Menyambung…" ketika halaman berganti.
     var live = null;
     var genSeq = 0;
 
@@ -266,11 +275,12 @@
             mulaiLive(s);
             return;
         }
-        // Pengaturan sama: perbarui status online. Kamera di halaman ini yang baru online -> mulai.
+        // Pengaturan sama: perbarui status online. Kamera yang baru online -> mulai.
         var baru = {};
         (s.cameras || []).forEach(function (c) { baru[c.cameraId] = c; });
         live.cams.forEach(function (c) { if (baru[c.cameraId]) c.online = !!baru[c.cameraId].online; });
-        mulaiYangBelum();
+        mulaiYangBelum(live.view);
+        if (live.next) mulaiYangBelum(live.next);
 
         // Tidak pernah berganti halaman -> muat ulang 6 jam dilakukan di sini.
         if (live.pages.length <= 1 && Date.now() - loadedAt > RELOAD_AFTER_MS) location.reload();
@@ -294,22 +304,20 @@
             rotateMs: Math.max(10, s.rotateSeconds || 15) * 1000,
             cams: cams,
             pages: pages,
-            page: 0,
-            gen: 0,
-            started: {},
-            requesting: {},
-            expiry: {},
+            // persiapan halaman berikutnya hanya kalau total stream saat bertumpuk masih wajar
+            preload: pages.length > 1 && per * 2 <= PRELOAD_MAX_STREAMS,
+            view: null,
+            next: null,
             counting: false,
             firstTimer: null,
             rotateTimer: null,
+            preloadTimer: null,
             tokenTimer: setInterval(perbaruiToken, TOKEN_CHECK_MS)
         };
 
         mode = 'live';
         el.msg.hidden = true;
         el.live.hidden = false;
-        el.grid.style.setProperty('--tv-cols', String(live.cols));
-        el.grid.className = 'tv-grid tv-cols-' + live.cols;
         el.barName.textContent = live.name;
         bukaHalaman(0, false);
     }
@@ -318,17 +326,51 @@
         if (!live) return;
         clearTimeout(live.firstTimer);
         clearTimeout(live.rotateTimer);
+        clearTimeout(live.preloadTimer);
         clearInterval(live.tokenTimer);
         live = null;
         try { window.cctvPlayer.stopAll(); } catch (e) { }
-        el.grid.innerHTML = '';
+        el.stage.innerHTML = '';
     }
 
-    function halaman() {
-        return live ? live.pages[live.page] : [];
+    function buatView(L, page, siap) {
+        var v = {
+            gen: ++genSeq,
+            page: page,
+            cams: L.pages[page],
+            started: {},
+            requesting: {},
+            expiry: {},
+            playing: false,
+            el: document.createElement('div')
+        };
+        v.el.className = 'tv-grid tv-cols-' + L.cols + (siap ? ' is-prep' : '');
+        v.el.style.setProperty('--tv-cols', String(L.cols));
+        renderGrid(L, v);
+        el.stage.appendChild(v.el);
+        return v;
     }
 
-    // Ganti halaman: stopAll() dulu, baru halaman berikutnya (tidak pernah > 9 stream bersamaan).
+    function buangView(v) {
+        if (!v) return;
+        v.cams.forEach(function (c) {
+            try { window.cctvPlayer.stop(videoId(v, c.cameraId)); } catch (e) { }
+        });
+        if (v.el.parentNode) v.el.parentNode.removeChild(v.el);
+    }
+
+    function videoId(v, id) { return 'tvv-' + v.gen + '-' + id; }
+    function msgId(v, id) { return 'tvm-' + v.gen + '-' + id; }
+
+    function viewDariGen(gen) {
+        if (!live) return null;
+        if (live.view && live.view.gen === gen) return live.view;
+        if (live.next && live.next.gen === gen) return live.next;
+        return null;
+    }
+
+    // Tampilkan halaman i. Kalau halaman itu sudah disiapkan (live.next) -> tinggal ditukar.
+    // Stream halaman lama dihentikan SETELAH halaman baru tampil.
     function bukaHalaman(i, gantiHalaman) {
         var L = live;
         if (!L) return;
@@ -340,29 +382,48 @@
 
         clearTimeout(L.firstTimer);
         clearTimeout(L.rotateTimer);
-        try { window.cctvPlayer.stopAll(); } catch (e) { }
-
-        L.gen = ++genSeq;
-        L.page = i;
-        L.started = {};
-        L.requesting = {};
-        L.expiry = {};
+        clearTimeout(L.preloadTimer);
         L.counting = false;
 
-        renderGrid(L);
+        var lama = L.view;
+        var v;
+        if (L.next && L.next.page === i) {
+            v = L.next;
+            v.el.classList.remove('is-prep');
+        } else {
+            buangView(L.next);
+            v = buatView(L, i, false);
+        }
+        L.next = null;
+        L.view = v;
+        buangView(lama);
+
         el.barPage.textContent = L.pages.length > 1
             ? 'Halaman ' + (i + 1) + ' / ' + L.pages.length + ' · ganti tiap ' + Math.round(L.rotateMs / 1000) + ' detik'
             : 'Halaman 1 / 1';
 
+        mulaiYangBelum(v);
         if (L.pages.length > 1) {
-            var gen = L.gen;
-            L.firstTimer = setTimeout(function () { mulaiHitung(gen); }, FIRST_VIDEO_MAX_MS);
+            if (v.playing) {
+                mulaiHitung(v.gen);   // halaman yang disiapkan sudah tampil gambarnya
+            } else {
+                var gen = v.gen;
+                L.firstTimer = setTimeout(function () { mulaiHitung(gen); }, FIRST_VIDEO_MAX_MS);
+            }
         }
-        mulaiYangBelum();
     }
 
-    function renderGrid(L) {
-        var cams = L.pages[L.page];
+    // Siapkan halaman berikutnya di grid tak terlihat (dipanggil PRELOAD_MS sebelum ganti).
+    function siapkanBerikut() {
+        var L = live;
+        if (!L || !L.preload || L.next || !L.view) return;
+        var n = L.pages.length;
+        L.next = buatView(L, (L.view.page + 1) % n, true);
+        mulaiYangBelum(L.next);
+    }
+
+    function renderGrid(L, v) {
+        var cams = v.cams;
         var html = [];
         for (var k = 0; k < L.per; k++) {
             var c = cams[k];
@@ -373,13 +434,13 @@
                 continue;
             }
             html.push(
-                '<div class="tv-cell" id="tvc-' + c.cameraId + '">' +
-                '<video id="tvv-' + c.cameraId + '" muted autoplay playsinline disablepictureinpicture></video>' +
-                '<div class="tv-cell-msg" id="tvm-' + c.cameraId + '"></div>' +
+                '<div class="tv-cell">' +
+                '<video id="' + videoId(v, c.cameraId) + '" muted autoplay playsinline disablepictureinpicture></video>' +
+                '<div class="tv-cell-msg" id="' + msgId(v, c.cameraId) + '"></div>' +
                 '<div class="tv-cell-name">' + esc(c.name) + '</div>' +
                 '</div>');
         }
-        el.grid.innerHTML = html.join('');
+        v.el.innerHTML = html.join('');
     }
 
     function esc(s) {
@@ -388,55 +449,55 @@
         });
     }
 
-    function setCellMsg(id, text, off) {
-        var m = document.getElementById('tvm-' + id);
+    function setCellMsg(v, id, text, off) {
+        var m = document.getElementById(msgId(v, id));
         if (!m) return;
         m.textContent = text || '';
         m.hidden = !text;
         m.classList.toggle('is-off', !!off);
     }
 
-    // Kamera di halaman ini yang online tapi belum diputar -> minta token (satu request) lalu putar.
-    function mulaiYangBelum() {
+    // Kamera di view ini yang online tapi belum diputar -> minta token (satu request) lalu putar.
+    function mulaiYangBelum(v) {
         var L = live;
-        if (!L) return;
-        var gen = L.gen;
+        if (!L || !v) return;
         var ids = [];
-        halaman().forEach(function (c) {
-            if (L.started[c.cameraId] || L.requesting[c.cameraId]) return;
+        v.cams.forEach(function (c) {
+            if (v.started[c.cameraId] || v.requesting[c.cameraId]) return;
             if (!c.online) {
-                setCellMsg(c.cameraId, 'Kamera tidak terhubung', true);   // tidak diminta stream-nya
+                setCellMsg(v, c.cameraId, 'Kamera tidak terhubung', true);   // tidak diminta stream-nya
                 return;
             }
-            setCellMsg(c.cameraId, 'Menyambung…', false);
+            setCellMsg(v, c.cameraId, 'Menyambung…', false);
             ids.push(c.cameraId);
         });
         if (ids.length === 0) return;
 
-        ids.forEach(function (id) { L.requesting[id] = true; });
+        ids.forEach(function (id) { v.requesting[id] = true; });
         panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids })
             .then(function (r) {
-                if (live !== L || L.gen !== gen) return;
-                ids.forEach(function (id) { delete L.requesting[id]; });
+                ids.forEach(function (id) { delete v.requesting[id]; });
+                if (live !== L || viewDariGen(v.gen) !== v) return;
                 if (r.status === 401 || r.status === 403) { poll(); return; }   // status TV berubah
                 if (!r.ok || !Array.isArray(r.data)) return;   // dicoba lagi pada poll berikutnya
-                r.data.forEach(function (t) { mulaiStream(L, gen, t); });
+                r.data.forEach(function (t) { mulaiStream(v, t); });
             })
             .catch(function () {
-                if (live === L && L.gen === gen) ids.forEach(function (id) { delete L.requesting[id]; });
+                ids.forEach(function (id) { delete v.requesting[id]; });
             });
     }
 
-    function mulaiStream(L, gen, t) {
+    function mulaiStream(v, t) {
         var id = t.cameraId;
-        if (!document.getElementById('tvv-' + id)) return;
-        L.started[id] = true;
-        L.expiry[id] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
+        var vid = videoId(v, id);
+        if (!document.getElementById(vid)) return;
+        v.started[id] = true;
+        v.expiry[id] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
         var path = encodeURIComponent(t.path);
         var hlsUrl = api + '/api/cctv/hls/' + path + '/index.m3u8';
         // WebRTC hanya di jaringan pabrik (media WebRTC langsung TV <-> server); dari luar langsung HLS.
         var whep = network === 'LAN' ? api + '/api/cctv/whep/' + path : null;
-        window.cctvPlayer.start('tvv-' + id, hlsUrl, t.token, jembatan(gen), id, whep);
+        window.cctvPlayer.start(vid, hlsUrl, t.token, jembatan(v.gen), id, whep);
     }
 
     // cctvPlayer.js melapor ke ".NET" lewat invokeMethodAsync('OnPlayerState', key, state);
@@ -451,58 +512,69 @@
     }
 
     function onPlayer(gen, id, state) {
-        if (!live || live.gen !== gen) return;
+        var v = viewDariGen(gen);
+        if (!v) return;
         if (state === 'playing') {
-            setCellMsg(id, null);
-            mulaiHitung(gen);
+            setCellMsg(v, id, null);
+            v.playing = true;
+            if (v === live.view) mulaiHitung(gen);
         } else if (state === 'retrying') {
-            setCellMsg(id, 'Menyambung ulang…', false);
+            setCellMsg(v, id, 'Menyambung ulang…', false);
         } else if (state === 'nosignal') {
-            setCellMsg(id, 'Kamera tidak terhubung', true);
+            setCellMsg(v, id, 'Kamera tidak terhubung', true);
         } else if (state === 'unsupported') {
-            setCellMsg(id, 'Video tidak didukung perangkat ini', true);
+            setCellMsg(v, id, 'Video tidak didukung perangkat ini', true);
         }
     }
 
     // Hitungan waktu halaman: mulai saat video pertama tampil atau paling lambat 8 detik.
+    // Halaman berikutnya disiapkan PRELOAD_MS sebelum waktunya ganti.
     function mulaiHitung(gen) {
         var L = live;
-        if (!L || L.gen !== gen || L.counting || L.pages.length <= 1) return;
+        if (!L || !L.view || L.view.gen !== gen || L.counting || L.pages.length <= 1) return;
         L.counting = true;
         clearTimeout(L.firstTimer);
         L.rotateTimer = setTimeout(function () {
-            if (live === L && L.gen === gen) geser(1);
+            if (live === L && L.view && L.view.gen === gen) geser(1);
         }, L.rotateMs);
+        if (L.preload) {
+            L.preloadTimer = setTimeout(function () {
+                if (live === L && L.view && L.view.gen === gen) siapkanBerikut();
+            }, Math.max(0, L.rotateMs - PRELOAD_MS));
+        }
     }
 
     function geser(arah) {
         var L = live;
-        if (!L || L.pages.length <= 1) return;
+        if (!L || !L.view || L.pages.length <= 1) return;
         var n = L.pages.length;
-        bukaHalaman(((L.page + arah) % n + n) % n, true);
+        bukaHalaman(((L.view.page + arah) % n + n) % n, true);
     }
 
     // Token stream diperbarui sebelum kedaluwarsa (cara Live.razor): token baru dipasang ke pemutar
-    // yang sedang berjalan lewat cctvPlayer.setToken.
+    // yang sedang berjalan lewat cctvPlayer.setToken. Halaman yang disiapkan ikut diperbarui.
     function perbaruiToken() {
+        if (!live) return;
+        [live.view, live.next].forEach(function (v) { if (v) perbaruiTokenView(v); });
+    }
+
+    function perbaruiTokenView(v) {
         var L = live;
-        if (!L) return;
-        var gen = L.gen;
         var now = Date.now();
-        var ids = Object.keys(L.expiry)
-            .filter(function (id) { return L.expiry[id] - now <= TOKEN_REFRESH_BEFORE_MS; })
+        var ids = Object.keys(v.expiry)
+            .filter(function (id) { return v.expiry[id] - now <= TOKEN_REFRESH_BEFORE_MS; })
             .map(function (id) { return parseInt(id, 10); });
         if (ids.length === 0) return;
 
         panggil('POST', '/api/cctv/tv/stream-tokens', { cameraIds: ids })
             .then(function (r) {
-                if (live !== L || L.gen !== gen) return;
+                if (live !== L || viewDariGen(v.gen) !== v) return;
                 if (r.status === 401 || r.status === 403) { poll(); return; }
                 if (!r.ok || !Array.isArray(r.data)) return;
                 r.data.forEach(function (t) {
-                    if (!L.expiry[t.cameraId]) return;
-                    L.expiry[t.cameraId] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
-                    window.cctvPlayer.setToken('tvv-' + t.cameraId, t.token);
+                    if (!v.expiry[t.cameraId]) return;
+                    v.expiry[t.cameraId] = Date.parse(t.expiresAt) || (Date.now() + 5 * 60 * 1000);
+                    window.cctvPlayer.setToken(videoId(v, t.cameraId), t.token);
                 });
             })
             .catch(function () { });

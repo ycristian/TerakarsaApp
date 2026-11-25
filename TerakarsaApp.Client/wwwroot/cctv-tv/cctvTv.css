@@ -48,9 +48,18 @@ html, body {
     gap: 6px;
 }
 
-.tv-grid {
+/* Dua grid bertumpuk di tempat yang sama: halaman yang tampil (atas) dan halaman berikutnya
+   yang sedang disiapkan (.is-prep, tak terlihat tapi tetap ter-layout supaya video jalan). */
+.tv-stage {
     flex: 1 1 auto;
     min-height: 0;
+    position: relative;
+}
+
+.tv-grid {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
     display: grid;
     gap: 6px;
     grid-template-columns: repeat(var(--tv-cols, 2), minmax(0, 1fr));
@@ -121,3 +130,9 @@ html, body {
     white-space: nowrap;
 }
 .tv-bar > div { overflow: hidden; text-overflow: ellipsis; }
+
+.tv-grid.is-prep {
+    z-index: 0;
+    opacity: 0;
+    pointer-events: none;
+}

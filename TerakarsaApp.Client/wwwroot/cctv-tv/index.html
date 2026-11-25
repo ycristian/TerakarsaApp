@@ -8,7 +8,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="robots" content="noindex" />
     <title>Terakarsa CCTV · TV</title>
-    <link rel="stylesheet" href="cctvTv.css?v=98a" />
+    <link rel="stylesheet" href="cctvTv.css?v=98b" />
 </head>
 <body>
     <!-- layar pesan: menunggu persetujuan / ditolak / dicabut / nonaktif / luar / tidak terhubung -->
@@ -22,7 +22,8 @@
 
     <!-- live -->
     <main id="tv-live" class="tv-live" hidden>
-        <div id="tv-grid" class="tv-grid"></div>
+        <!-- grid halaman yang tampil + (sementara) grid halaman berikutnya yang sedang disiapkan -->
+        <div id="tv-stage" class="tv-stage"></div>
         <footer class="tv-bar">
             <div id="tv-bar-name"></div>
             <div id="tv-bar-page"></div>
@@ -32,6 +33,6 @@
 
     <script src="../lib/hls.js/hls.min.js"></script>
     <script src="../js/cctvPlayer.js?v=20261125n"></script>
-    <script src="cctvTv.js?v=98a"></script>
+    <script src="cctvTv.js?v=98b"></script>
 </body>
 </html>
