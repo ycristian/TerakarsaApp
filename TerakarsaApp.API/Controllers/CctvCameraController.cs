@@ -75,13 +75,37 @@ public class CctvCameraController : ControllerBase
     [HttpGet("lookup")]
     public async Task<IActionResult> Lookup(CancellationToken ct) => Ok(await _cameraService.GetLookupAsync(ct));
 
+    // Prompt 101: user / kode RTSP hanya boleh dikirim pemilik module CCTV_KODE -> selain itu 403
+    // (ditegakkan di API, bukan hanya disembunyikan di UI).
+    public const string KodeModule = "CCTV_KODE";
+    private const string TanpaHakKode = "Hanya pemilik module \"CCTV — kode kamera\" yang boleh mengisi user / kode RTSP.";
+
+    private bool BolehIsiKode => User.HasClaim("module", KodeModule);
+
     [HttpPost]
-    public Task<IActionResult> Create([FromBody] CctvCameraSaveRequest request)
-        => Hasil(_cameraService.CreateAsync(request, CurrentUserId));
+    public async Task<IActionResult> Create([FromBody] CctvCameraSaveRequest request)
+    {
+        if (request.HasCredential && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakKode);
+        return await Hasil(_cameraService.CreateAsync(request, CurrentUserId));
+    }
 
     [HttpPut("{id:int}")]
-    public Task<IActionResult> Update(int id, [FromBody] CctvCameraSaveRequest request)
-        => Hasil(_cameraService.UpdateAsync(id, request, CurrentUserId));
+    public async Task<IActionResult> Update(int id, [FromBody] CctvCameraSaveRequest request)
+    {
+        if (request.HasCredential && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakKode);
+        return await Hasil(_cameraService.UpdateAsync(id, request, CurrentUserId));
+    }
+
+    // Prompt 101: impor user/kode/IP/port/channel dari konfigurasi MediaMTX yang sedang jalan untuk kamera
+    // yang belum punya kode. Butuh module CCTV (controller) DAN CCTV_KODE. Ringkasan tanpa user / kode.
+    [HttpPost("import-source")]
+    [RequireModule(KodeModule)]
+    public async Task<IActionResult> ImportSource(CancellationToken ct)
+    {
+        var (success, error, result) = await _cameraService.ImportSourcesAsync(CurrentUserId, ct);
+        if (!success) return BadRequest(error);
+        return Ok(result);
+    }
 
     [HttpDelete("{id:int}")]
     public Task<IActionResult> Delete(int id)

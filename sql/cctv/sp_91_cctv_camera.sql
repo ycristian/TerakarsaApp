@@ -1,12 +1,19 @@
 /* =============================================================
    TMOS - Module CCTV (Prompt 91) - Stored procedure master kamera
-   cctv.SIS_Camera_Manage  : CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS
-   cctv.SIS_Camera_List    : daftar kamera + ringkasan tautan
-   cctv.SIS_Camera_Get     : detail (result set 1) + tautan (result set 2)
-   cctv.SIS_Camera_Lookup  : resource & divisi hidup untuk form
+   cctv.SIS_Camera_Manage   : CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS | IMPORT_SOURCE
+   cctv.SIS_Camera_List     : daftar kamera + ringkasan tautan
+   cctv.SIS_Camera_Get      : detail (result set 1) + tautan (result set 2)
+   cctv.SIS_Camera_Lookup   : resource & divisi hidup untuk form
+   cctv.SIS_Camera_SyncList : KHUSUS sinkron path MediaMTX di API (Prompt 101)
 
    Prompt 97: kolom record_quality (SUB | MAIN) ikut di CREATE/UPDATE/List/Get.
    Jalankan sql/cctv/alter_97_cctv_record_quality.sql lebih dulu.
+
+   Prompt 101: kolom rtsp_port / rtsp_channel / rtsp_user / rtsp_secret / mtx_extra_json.
+   SP baca untuk UI (List, Get) TIDAK mengembalikan rtsp_secret maupun rtsp_user --
+   hanya HasRtspSecret (bit). Data lengkap hanya dari SIS_Camera_SyncList.
+   rtsp_secret sudah terenkripsi oleh API (SP tidak pernah melihat kode asli).
+   Jalankan sql/cctv/alter_101_cctv_camera_source.sql lebih dulu.
 
    Hanya MEMBACA dbo.resources & dbo.divisions.
    Idempotent: CREATE OR ALTER.
@@ -18,7 +25,7 @@ SET QUOTED_IDENTIFIER ON;
 GO
 
 CREATE OR ALTER PROCEDURE cctv.SIS_Camera_Manage
-    @Action      VARCHAR(20),          -- CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS
+    @Action      VARCHAR(20),          -- CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS | IMPORT_SOURCE
     @CameraId    INT = NULL,
     @Name        NVARCHAR(100) = NULL,
     @Area        NVARCHAR(50) = NULL,
@@ -32,6 +39,12 @@ CREATE OR ALTER PROCEDURE cctv.SIS_Camera_Manage
     @RecordQuality VARCHAR(10) = NULL, -- Prompt 97: SUB | MAIN; NULL di UPDATE = tidak diubah
     @ResourceIds NVARCHAR(MAX) = NULL, -- SET_LINKS: id dipisah koma, boleh kosong
     @DivisionIds NVARCHAR(MAX) = NULL, -- SET_LINKS: id dipisah koma, boleh kosong
+    -- Prompt 101: pembentuk source RTSP. NULL di UPDATE = tidak diubah.
+    @RtspPort    INT = NULL,
+    @RtspChannel INT = NULL,
+    @RtspUser    NVARCHAR(64) = NULL,
+    @RtspSecret  VARBINARY(512) = NULL, -- sudah terenkripsi oleh API
+    @MtxExtraJson NVARCHAR(MAX) = NULL, -- IMPORT_SOURCE saja
     @UserId      INT = NULL
 AS
 BEGIN
@@ -44,6 +57,9 @@ BEGIN
     SET @SerialNo  = NULLIF(LTRIM(RTRIM(ISNULL(@SerialNo, N''))), N'');
     SET @Note      = NULLIF(LTRIM(RTRIM(ISNULL(@Note, N''))), N'');
     SET @RecordQuality = NULLIF(UPPER(LTRIM(RTRIM(ISNULL(@RecordQuality, '')))), '');
+    SET @RtspUser  = NULLIF(LTRIM(RTRIM(ISNULL(@RtspUser, N''))), N'');
+    SET @MtxExtraJson = NULLIF(LTRIM(RTRIM(ISNULL(@MtxExtraJson, N''))), N'');
+    IF DATALENGTH(@RtspSecret) = 0 SET @RtspSecret = NULL;
 
     IF @UserId IS NULL
     BEGIN
@@ -93,6 +109,38 @@ BEGIN
         END
     END
 
+    -- ---------- Prompt 101: validasi pembentuk source RTSP ----------
+    IF @Action IN ('CREATE', 'UPDATE', 'IMPORT_SOURCE')
+    BEGIN
+        IF @RtspPort IS NOT NULL AND (@RtspPort < 1 OR @RtspPort > 65535)
+        BEGIN
+            RAISERROR('Port RTSP harus 1 sampai 65535.', 16, 1);
+            RETURN;
+        END
+
+        IF @RtspChannel IS NOT NULL AND (@RtspChannel < 1 OR @RtspChannel > 999)
+        BEGIN
+            RAISERROR('Channel kamera harus 1 sampai 999.', 16, 1);
+            RETURN;
+        END
+
+        -- IP dipakai membentuk URL source: hanya huruf/angka/titik/tanda hubung. Dicek saat nilainya
+        -- berubah saja, supaya data lama yang belum rapi tidak menghalangi simpan field lain.
+        IF @IpAddress IS NOT NULL AND @IpAddress LIKE N'%[^0-9A-Za-z.-]%'
+           AND (@Action <> 'UPDATE'
+                OR ISNULL((SELECT ip_address FROM cctv.cameras WHERE camera_id = @CameraId), N'') <> @IpAddress)
+        BEGIN
+            RAISERROR('IP kamera hanya boleh berisi angka, huruf, titik, dan tanda hubung (mis. 192.168.8.78).', 16, 1);
+            RETURN;
+        END
+
+        IF @RtspUser IS NOT NULL AND (@RtspUser LIKE N'%[:@/]%' OR @RtspUser LIKE N'% %')
+        BEGIN
+            RAISERROR('User RTSP tidak boleh berisi spasi, titik dua, @, atau garis miring.', 16, 1);
+            RETURN;
+        END
+    END
+
     IF @Action = 'CREATE'
     BEGIN
         IF @MtxPath IS NULL
@@ -115,11 +163,16 @@ BEGIN
 
         INSERT INTO cctv.cameras (name, area, mtx_path, ip_address, serial_no, nvr_channel,
                                   sort_order, is_visible, note, record_quality,
-                                  record_quality_updated_at, record_quality_updated_by, created_by)
+                                  record_quality_updated_at, record_quality_updated_by,
+                                  rtsp_port, rtsp_channel, rtsp_user, rtsp_secret,
+                                  rtsp_secret_updated_at, rtsp_secret_updated_by, created_by)
         VALUES (@Name, @Area, @MtxPath, @IpAddress, @SerialNo, @NvrChannel,
                 ISNULL(@SortOrder, 0), ISNULL(@IsVisible, 1), @Note, ISNULL(@RecordQuality, 'SUB'),
                 CASE WHEN @RecordQuality = 'MAIN' THEN SYSDATETIME() END,
-                CASE WHEN @RecordQuality = 'MAIN' THEN @UserId END, @UserId);
+                CASE WHEN @RecordQuality = 'MAIN' THEN @UserId END,
+                ISNULL(@RtspPort, 554), ISNULL(@RtspChannel, 1), @RtspUser, @RtspSecret,
+                CASE WHEN @RtspSecret IS NOT NULL THEN SYSDATETIME() END,
+                CASE WHEN @RtspSecret IS NOT NULL THEN @UserId END, @UserId);
 
         SELECT CAST(SCOPE_IDENTITY() AS INT) AS Value;
         RETURN;
@@ -150,11 +203,58 @@ BEGIN
                                              THEN SYSDATETIME() ELSE record_quality_updated_at END,
             record_quality_updated_by = CASE WHEN @RecordQuality IS NOT NULL AND @RecordQuality <> record_quality
                                              THEN @UserId ELSE record_quality_updated_by END,
+            -- Prompt 101: NULL = tidak diubah (mis. seret urutan di Live, user tanpa module CCTV_KODE).
+            rtsp_port    = ISNULL(@RtspPort, rtsp_port),
+            rtsp_channel = ISNULL(@RtspChannel, rtsp_channel),
+            rtsp_user    = ISNULL(@RtspUser, rtsp_user),
+            rtsp_secret  = ISNULL(@RtspSecret, rtsp_secret),
+            rtsp_secret_updated_at = CASE WHEN @RtspSecret IS NOT NULL THEN SYSDATETIME() ELSE rtsp_secret_updated_at END,
+            rtsp_secret_updated_by = CASE WHEN @RtspSecret IS NOT NULL THEN @UserId ELSE rtsp_secret_updated_by END,
             updated_at  = SYSDATETIME(),
             updated_by  = @UserId
         WHERE camera_id = @CameraId;
 
         SELECT @CameraId AS Value;
+        RETURN;
+    END
+
+    -- ---------- Prompt 101: IMPORT_SOURCE -- hasil urai source MediaMTX yang sedang jalan ----------
+    -- Hanya untuk kamera yang BELUM punya kode (kode tersimpan tidak pernah ditimpa impor) -> Value = 0.
+    -- ip_address DITIMPA dengan host dari source (IP yang benar); record_quality TIDAK diubah.
+    IF @Action = 'IMPORT_SOURCE'
+    BEGIN
+        IF EXISTS (SELECT 1 FROM cctv.cameras WHERE camera_id = @CameraId AND rtsp_secret IS NOT NULL)
+        BEGIN
+            SELECT CAST(0 AS INT) AS Value;
+            RETURN;
+        END
+
+        IF @IpAddress IS NULL OR @RtspSecret IS NULL OR @RtspPort IS NULL OR @RtspChannel IS NULL
+        BEGIN
+            RAISERROR('Data impor tidak lengkap (IP, port, channel, kode).', 16, 1);
+            RETURN;
+        END
+
+        IF @MtxExtraJson IS NOT NULL AND ISJSON(@MtxExtraJson) = 0
+        BEGIN
+            RAISERROR('Setting tambahan path bukan JSON yang valid.', 16, 1);
+            RETURN;
+        END
+
+        UPDATE cctv.cameras
+        SET ip_address   = @IpAddress,
+            rtsp_port    = @RtspPort,
+            rtsp_channel = @RtspChannel,
+            rtsp_user    = @RtspUser,
+            rtsp_secret  = @RtspSecret,
+            rtsp_secret_updated_at = SYSDATETIME(),
+            rtsp_secret_updated_by = @UserId,
+            mtx_extra_json = @MtxExtraJson,
+            updated_at   = SYSDATETIME(),
+            updated_by   = @UserId
+        WHERE camera_id = @CameraId AND rtsp_secret IS NULL;
+
+        SELECT CASE WHEN @@ROWCOUNT > 0 THEN @CameraId ELSE 0 END AS Value;
         RETURN;
     END
 
@@ -269,6 +369,9 @@ BEGIN
         c.is_visible  AS IsVisible,
         c.note        AS Note,
         c.record_quality AS RecordQuality,
+        c.rtsp_port   AS RtspPort,
+        c.rtsp_channel AS RtspChannel,
+        CAST(CASE WHEN c.rtsp_secret IS NULL THEN 0 ELSE 1 END AS BIT) AS HasRtspSecret,   -- Prompt 101
         (SELECT STRING_AGG(CAST(r.resource_name AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY r.resource_name)
          FROM cctv.camera_links l
          JOIN dbo.resources r ON r.resource_id = l.resource_id
@@ -303,7 +406,10 @@ BEGIN
         c.sort_order  AS SortOrder,
         c.is_visible  AS IsVisible,
         c.note        AS Note,
-        c.record_quality AS RecordQuality
+        c.record_quality AS RecordQuality,
+        c.rtsp_port   AS RtspPort,
+        c.rtsp_channel AS RtspChannel,
+        CAST(CASE WHEN c.rtsp_secret IS NULL THEN 0 ELSE 1 END AS BIT) AS HasRtspSecret    -- Prompt 101
     FROM cctv.cameras c
     WHERE c.camera_id = @CameraId AND c.deleted_at IS NULL;
 
@@ -345,5 +451,39 @@ BEGIN
         WHERE d.deleted_at IS NULL
     ) x
     ORDER BY SortKind, GroupName, Name;
+END
+GO
+
+-- Prompt 101: KHUSUS sinkron path MediaMTX di API (CctvQualitySync). JANGAN dipakai untuk UI:
+-- result set ini memuat rtsp_secret (terenkripsi) dan rtsp_user.
+--   result set 1: semua kamera hidup + pembentuk source
+--   result set 2: path kamera yang SUDAH DIHAPUS, PERNAH DIKELOLA (punya rtsp_secret), dan tidak
+--                 dipakai kamera hidup lain -> kandidat DELETE path di MediaMTX
+CREATE OR ALTER PROCEDURE cctv.SIS_Camera_SyncList
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT
+        c.camera_id      AS CameraId,
+        c.name           AS Name,
+        c.mtx_path       AS MtxPath,
+        c.ip_address     AS IpAddress,
+        c.rtsp_port      AS RtspPort,
+        c.rtsp_user      AS RtspUser,
+        c.rtsp_channel   AS RtspChannel,
+        c.rtsp_secret    AS RtspSecret,
+        c.mtx_extra_json AS MtxExtraJson,
+        c.record_quality AS RecordQuality
+    FROM cctv.cameras c
+    WHERE c.deleted_at IS NULL
+    ORDER BY c.sort_order, c.name;
+
+    SELECT DISTINCT d.mtx_path AS MtxPath
+    FROM cctv.cameras d
+    WHERE d.deleted_at IS NOT NULL
+      AND d.rtsp_secret IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM cctv.cameras l
+                      WHERE l.deleted_at IS NULL AND l.mtx_path = d.mtx_path);
 END
 GO

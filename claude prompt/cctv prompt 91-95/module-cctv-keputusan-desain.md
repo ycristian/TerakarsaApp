@@ -51,8 +51,19 @@ melompat ke rekaman saat sebuah transaksi (scan) terjadi.
    kejadian.
 8. **Module `CCTV` tidak otomatis diberikan ke semua Admin.** Owner mencentang sendiri
    untuk akunnya di halaman kelola user.
-9. **Kredensial kamera tidak disimpan di Terakarsa.** Tabel kamera hanya menyimpan
-   nama, area, path MediaMTX, dan data inventaris (IP, serial, channel NVR).
+9. **Kredensial kamera disimpan terenkripsi di Terakarsa** (diganti Prompt 101, keputusan
+   owner 27 Nov 2026; sebelumnya: kredensial kamera tidak disimpan di Terakarsa).
+   - Kode verifikasi kamera (password RTSP) disimpan di `cctv.cameras.rtsp_secret`,
+     **terenkripsi** AES-GCM dengan kunci `Cctv:CameraSecretKey` di server API (tidak di
+     repo, tidak di database). Tidak ada kolom kode dalam bentuk teks biasa.
+   - Data awal 27 kamera **diimpor otomatis** dari konfigurasi MediaMTX yang sedang jalan
+     (tombol "Impor kode dari server rekaman"), tidak diketik ulang.
+   - Yang boleh mengisi/mengganti kode **hanya owner**, lewat module terpisah `CCTV_KODE`
+     ("CCTV — kode kamera"), di luar module `CCTV`.
+   - Kode setelah disimpan **tidak pernah ditampilkan lagi** (write-only).
+   - Akibatnya Terakarsa yang mendaftarkan path kamera ke MediaMTX lewat API (add / patch /
+     delete); `mediamtx.yml` tinggal berisi setting umum. IP kamera dipakai membentuk source,
+     bukan lagi data inventaris saja.
 
 ## Di luar versi pertama
 

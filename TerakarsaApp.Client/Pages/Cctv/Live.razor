@@ -35,7 +35,7 @@
     }
 </CctvTabs>
 
-<div class="cc-body">
+<div class="cc-body @(perPage == AllMode ? "cc-body-wide" : "")">
     @if (loaded && !mtxReachable)
     {
         <div class="cc-banner">Server rekaman tidak terjangkau — status kamera tidak diketahui</div>
@@ -56,7 +56,7 @@
                 <option value="12">4 × 3 (12 kamera)</option>
                 <option value="9">3 × 3 (9 kamera)</option>
                 <option value="4">2 × 2 (4 kamera)</option>
-                <option value="@AllMode">Semua kamera (4 kolom)</option>
+                <option value="@AllMode">Semua kamera (ikut lebar layar)</option>
             </select>
             <label for="rot" class="cc-sub" style="margin:0" title="Saat layar penuh, halaman kamera berganti otomatis. Disimpan per komputer.">Ganti halaman tiap</label>
             <input id="rot" type="number" class="cc-inp cc-inp-num" min="@RotateMin" max="@RotateMax" value="@rotateSec" @onchange="GantiInterval" />
@@ -89,7 +89,7 @@
         @* Dinding layar penuh: grid mengisi layar (kolom × baris sesuai Tampilan), halaman berganti
            otomatis tiap rotateSec detik. Dialog Ubah kamera ada DI DALAM elemen ini supaya tetap
            terlihat saat Fullscreen API aktif. *@
-        <div id="cc-wall" class="cc-wall @(wall ? "is-on" : "") @(wall && perPage != AllMode ? "is-fit" : "")"
+        <div id="cc-wall" class="cc-wall @(wall ? "is-on" : "") @(wall && perPage != AllMode ? "is-fit" : "") @(perPage == AllMode ? "is-auto" : "")"
              style="--cc-cols:@Cols;--cc-rows:@Rows">
         @if (wall)
         {
@@ -181,7 +181,7 @@
         @if (!wall)
         {
             <div class="cc-row" style="justify-content:space-between">
-                <div class="cc-sub" style="margin:0">Menampilkan @(page * perPage + 1)–@(page * perPage + PageCams.Count) dari @Filtered.Count kamera. Klik gambar untuk layar penuh, seret kartu untuk memindah urutan.</div>
+                <div class="cc-sub" style="margin:0">Menampilkan @(page * perPage + 1)–@(page * perPage + PageCams.Count) dari @Filtered.Count kamera. Klik gambar untuk layar penuh, seret kartu untuk memindah urutan, usap kiri/kanan (layar sentuh) untuk ganti halaman.</div>
                 <div class="cc-row" style="gap:8px">
                     <button type="button" class="cc-btn" disabled="@(page == 0)" @onclick="() => KeHalaman(page - 1)">Sebelumnya</button>
                     <span class="cc-strong">@(page + 1) / @PageCount</span>
@@ -245,7 +245,8 @@
         ? cameras
         : cameras.Where(c => (c.Area ?? NoArea) == area).ToList();
 
-    // Tampilan "Semua kamera (4 kolom)": semua kamera di satu halaman, 4 kolom, baris menyesuaikan (scroll).
+    // Tampilan "Semua kamera": semua kamera di satu halaman; jumlah kolom ikut lebar layar
+    // (kartu min. 300px, lihat .is-auto di cctv.css), baris menyesuaikan (scroll).
     // Batas 12 stream per halaman tidak berlaku di mode ini (dipilih sendiri oleh pengguna).
     private const int AllMode = 0;
 
@@ -491,6 +492,7 @@
         {
             selfRef = DotNetObjectReference.Create(this);
             await JS.InvokeVoidAsync("cctvPlayer.watchVisibility", selfRef);
+            await JS.InvokeVoidAsync("cctvPlayer.liveNavEnable", selfRef);
 
             var saved = await JS.InvokeAsync<string?>("localStorage.getItem", LayoutKey);
             if (int.TryParse(saved, out var pp) && pp is 4 or 9 or 12 or AllMode) perPage = pp;
@@ -806,6 +808,15 @@
         await KeHalaman((page + arah + PageCount) % PageCount);
     }
 
+    // Layar sentuh: usap kiri/kanan di grid / dinding (cctvPlayer.js) -> halaman berikut/sebelumnya
+    // (memutar ujung ke ujung, sama seperti tombol di dinding). Tampilan "Semua kamera" = 1 halaman.
+    [JSInvokable]
+    public async Task SwipeHalaman(int arah)
+    {
+        if (disposed || perPage == AllMode || PageCount <= 1 || editCameraId is not null || dragId is not null) return;
+        await GeserHalaman(Math.Sign(arah));
+    }
+
     private async Task TickRotasi()
     {
         if (disposed || !wall || rotatePaused || RotasiDitahan || hidden || PageCount <= 1) return;
@@ -884,6 +895,26 @@
         await JS.InvokeVoidAsync("cctvPlayer.fullscreen", $"cc-box-{cameraId}");
     }
 
+    // Satu kamera layar penuh: tombol ‹ › / panah kiri-kanan -> kamera sebelum/berikut dalam urutan
+    // area aktif (memutar ujung ke ujung). Pindah halaman bila perlu supaya kotak tujuan tampil dan
+    // stream-nya jalan; JS lalu membuat kotak tujuan layar penuh. 0 = tidak ada kamera lain.
+    [JSInvokable]
+    public async Task<int> FsGeser(int cameraId, int arah)
+    {
+        if (disposed) return 0;
+        var list = Filtered;
+        var idx = list.FindIndex(c => c.CameraId == cameraId);
+        if (idx < 0 || list.Count < 2) return 0;
+
+        var ti = ((idx + Math.Sign(arah)) % list.Count + list.Count) % list.Count;
+        if (perPage != AllMode && ti / perPage != page)
+        {
+            rotateLeft = rotateSec;
+            await KeHalaman(ti / perPage);
+        }
+        return list[ti].CameraId;
+    }
+
     private async Task StopAll()
     {
         try { await JS.InvokeVoidAsync("cctvPlayer.stopAll"); }
@@ -902,6 +933,7 @@
         {
             await JS.InvokeVoidAsync("cctvPlayer.stopAll");
             await JS.InvokeVoidAsync("cctvPlayer.unwatchVisibility");
+            await JS.InvokeVoidAsync("cctvPlayer.liveNavDisable");
             if (wall) await JS.InvokeVoidAsync("cctvPlayer.wallExit");
         }
         catch (JSDisconnectedException) { }

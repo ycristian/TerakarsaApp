@@ -200,6 +200,10 @@ builder.Services.AddScoped<CctvCameraService>();
 builder.Services.AddScoped<CctvNoteService>();
 // Prompt 97: kualitas rekaman per kamera -- status sinkron di memori + cek ulang berkala
 // (Cctv:QualitySyncSeconds) karena perubahan lewat API MediaMTX hilang saat MediaMTX restart.
+// Prompt 101: diperluas jadi sinkron path penuh (kamera dikelola dari DB: add / patch / delete).
+// Kunci kode kamera (Cctv:CameraSecretKey) kosong/salah -> API tetap start, kamera berkode tidak disentuh.
+builder.Services.AddSingleton(sp => new CctvSecretProtector(
+    sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<CctvOptions>>().Value.CameraSecretKey));
 builder.Services.AddSingleton<CctvQualitySync>();
 builder.Services.AddHostedService<CctvQualitySyncHostedService>();
 // Prompt 98: TV CCTV (otorisasi per perangkat, pengaturan per TV) + penentu dalam/luar pabrik.

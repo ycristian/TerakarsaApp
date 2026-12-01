@@ -54,6 +54,22 @@ public class CctvApiService
     public Task<(bool Success, string Error, int Id)> SetLinksAsync(int id, CctvCameraLinksRequest request) =>
         Kirim(_http.PutAsJsonAsync($"api/cctv/cameras/{id}/links", request));
 
+    // Prompt 101: impor user/kode/IP dari server rekaman (module CCTV_KODE). Ringkasan tanpa user/kode.
+    public async Task<(bool Success, string Error, CctvImportResultDto? Result)> ImportSourceAsync()
+    {
+        try
+        {
+            var response = await _http.PostAsync("api/cctv/cameras/import-source", null);
+            if (!response.IsSuccessStatusCode)
+                return (false, await PesanGagal(response), null);
+            return (true, string.Empty, await response.Content.ReadFromJsonAsync<CctvImportResultDto>());
+        }
+        catch (HttpRequestException ex)
+        {
+            return (false, ex.Message, null);
+        }
+    }
+
     public async Task<(bool Success, string Error, CctvSyncResultDto? Result)> SyncAsync()
     {
         try
@@ -265,8 +281,9 @@ public class CctvApiService
     private static async Task<string> PesanGagal(HttpResponseMessage response)
     {
         var text = await response.Content.ReadAsStringAsync();
+        // Prompt 101: 403 dengan pesan (mis. user/kode RTSP tanpa module CCTV_KODE) -> tampilkan pesannya.
         if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
-            return "Anda tidak punya akses module CCTV.";
+            return string.IsNullOrWhiteSpace(text) ? "Anda tidak punya akses module CCTV." : text.Trim('"');
         if (string.IsNullOrWhiteSpace(text)) return $"Gagal ({(int)response.StatusCode}).";
         return text.Trim('"');
     }

@@ -1,5 +1,5 @@
 /* =============================================================
-   TMOS - Module CCTV (Prompt 91-98) - Skema `cctv`
+   TMOS - Module CCTV (Prompt 91-101) - Skema `cctv`
    FILE CANONICAL untuk seluruh tabel schema cctv.
    Tabel schema dbo TIDAK disentuh dari file ini
    (sql/create_tables_tmos_final.sql tetap canonical untuk dbo).
@@ -9,8 +9,11 @@
    2. Kode unik via filtered unique index WHERE deleted_at IS NULL.
    3. created_by/updated_by/deleted_by: int tanpa FK -- sama dengan tabel
       dbo, tni, inv (selalu Users.Id).
-   4. TIDAK ADA kolom user/password/kode verifikasi kamera. Terakarsa hanya
-      bicara ke MediaMTX (path), tidak pernah langsung ke kamera.
+   4. (Prompt 101, keputusan owner 27 Nov 2026) Kode verifikasi kamera (password
+      RTSP) HANYA boleh disimpan terenkripsi di cctv.cameras.rtsp_secret
+      (AES-GCM, kunci Cctv:CameraSecretKey di server API -- tidak pernah di DB).
+      TIDAK BOLEH ada kolom kode dalam bentuk teks biasa. Terakarsa tetap hanya
+      bicara ke MediaMTX (API), tidak pernah langsung ke kamera.
    5. Hanya MEMBACA dbo.resources & dbo.divisions (FK tautan).
 
    Idempotent: tiap objek dibungkus IF ... IS NULL / NOT EXISTS.
@@ -26,15 +29,17 @@ IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'cctv')
 GO
 
 -- ============ 1. KAMERA ============
--- Satu baris = satu path MediaMTX (mis. cam8_83). IP / serial / channel NVR hanya
--- data inventaris -- tidak pernah dipakai untuk menghubungi kamera.
+-- Satu baris = satu path MediaMTX (mis. cam8_83). Serial / channel NVR hanya data
+-- inventaris. Prompt 101: ip_address + rtsp_* membentuk source path MediaMTX
+-- (rtsp://user:kode@ip:port/Streaming/Channels/<channel><01|02>/) yang didaftarkan API
+-- TMOS ke MediaMTX lewat API -- Terakarsa tetap tidak pernah menghubungi kamera langsung.
 IF OBJECT_ID('cctv.cameras','U') IS NULL
 CREATE TABLE cctv.cameras(
  camera_id int primary key identity(1,1),
  name nvarchar(100) not null,               -- nama tampil
  area nvarchar(50) null,                    -- teks bebas: Cutting, Sewing, Gudang, ...
  mtx_path nvarchar(50) not null,            -- path MediaMTX, mis. cam8_83
- ip_address nvarchar(45) null,              -- inventaris saja
+ ip_address nvarchar(45) null,              -- Prompt 101: host source RTSP (bukan inventaris saja)
  serial_no nvarchar(30) null,               -- inventaris saja
  nvr_channel int null,                      -- inventaris saja (NVR cadangan)
  sort_order int not null default 0,
@@ -47,6 +52,18 @@ CREATE TABLE cctv.cameras(
    constraint CK_cctv_cameras_record_quality check (record_quality in ('SUB', 'MAIN')),
  record_quality_updated_at datetime2 null,
  record_quality_updated_by int null,
+ -- Prompt 101: pembentuk source RTSP. Kamera "dikelola" = ip_address DAN rtsp_secret terisi.
+ rtsp_port int not null
+   constraint DF_cctv_cameras_rtsp_port default 554
+   constraint CK_cctv_cameras_rtsp_port check (rtsp_port between 1 and 65535),
+ rtsp_user nvarchar(64) null,               -- kosong = 'admin' saat dipakai
+ rtsp_channel int not null
+   constraint DF_cctv_cameras_rtsp_channel default 1
+   constraint CK_cctv_cameras_rtsp_channel check (rtsp_channel between 1 and 999),
+ rtsp_secret varbinary(512) null,           -- kode verifikasi TERENKRIPSI (nonce + tag + ciphertext)
+ rtsp_secret_updated_at datetime2 null,
+ rtsp_secret_updated_by int null,
+ mtx_extra_json nvarchar(max) null,         -- setting path MediaMTX selain source (hasil impor)
  created_at datetime2 not null default sysdatetime(),
  created_by int not null,
  updated_at datetime2 null,
@@ -70,6 +87,33 @@ IF COL_LENGTH('cctv.cameras', 'record_quality_updated_at') IS NULL
 GO
 IF COL_LENGTH('cctv.cameras', 'record_quality_updated_by') IS NULL
     ALTER TABLE cctv.cameras ADD record_quality_updated_by int NULL;
+GO
+
+-- Prompt 101: database lama -- lihat juga sql/cctv/alter_101_cctv_camera_source.sql.
+IF COL_LENGTH('cctv.cameras', 'rtsp_port') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_port int NOT NULL
+        CONSTRAINT DF_cctv_cameras_rtsp_port DEFAULT 554
+        CONSTRAINT CK_cctv_cameras_rtsp_port CHECK (rtsp_port BETWEEN 1 AND 65535);
+GO
+IF COL_LENGTH('cctv.cameras', 'rtsp_user') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_user nvarchar(64) NULL;
+GO
+IF COL_LENGTH('cctv.cameras', 'rtsp_channel') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_channel int NOT NULL
+        CONSTRAINT DF_cctv_cameras_rtsp_channel DEFAULT 1
+        CONSTRAINT CK_cctv_cameras_rtsp_channel CHECK (rtsp_channel BETWEEN 1 AND 999);
+GO
+IF COL_LENGTH('cctv.cameras', 'rtsp_secret') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_secret varbinary(512) NULL;
+GO
+IF COL_LENGTH('cctv.cameras', 'rtsp_secret_updated_at') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_secret_updated_at datetime2 NULL;
+GO
+IF COL_LENGTH('cctv.cameras', 'rtsp_secret_updated_by') IS NULL
+    ALTER TABLE cctv.cameras ADD rtsp_secret_updated_by int NULL;
+GO
+IF COL_LENGTH('cctv.cameras', 'mtx_extra_json') IS NULL
+    ALTER TABLE cctv.cameras ADD mtx_extra_json nvarchar(max) NULL;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_cameras_mtx_path' AND object_id = OBJECT_ID('cctv.cameras'))

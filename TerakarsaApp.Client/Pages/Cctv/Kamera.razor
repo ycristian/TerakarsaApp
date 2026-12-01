@@ -2,15 +2,19 @@
 @attribute [Authorize]
 @layout TerakarsaApp.Client.Layout.CctvLayout
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
 @using TerakarsaApp.Client.Pages.Cctv.Shared
 @using TerakarsaApp.Client.Services
 @using TerakarsaApp.Shared.Cctv
 @inject CctvApiService CctvApi
+@inject AuthenticationStateProvider AuthStateProvider
 @implements IDisposable
 
 @* Prompt 91 -- master kamera CCTV, mengikuti mockup Kamera.dc.html.
    Kamera = satu path MediaMTX. Status dibaca API dari MediaMTX (tidak pernah dari
-   browser langsung). Tidak ada kolom kredensial kamera. *@
+   browser langsung).
+   Prompt 101: kamera ditambah/diubah/dihapus dari sini; API mendaftarkan path ke MediaMTX.
+   User & kode verifikasi hanya untuk module CCTV_KODE dan tidak pernah dikirim ke browser. *@
 
 <PageTitle>CCTV · Kamera</PageTitle>
 
@@ -22,6 +26,13 @@
             <div class="cc-h">Daftar kamera</div>
             <div class="cc-sub">Nama, area, dan station diisi di sini. Status dibaca langsung dari server rekaman.</div>
         </div>
+        @if (bolehKode)
+        {
+            <button type="button" class="cc-btn" disabled="@isImporting" @onclick="Impor"
+                    title="Isi IP, user, dan kode kamera yang belum punya kode dari konfigurasi server rekaman yang sedang jalan.">
+                @(isImporting ? "Mengimpor..." : "Impor kode dari server rekaman")
+            </button>
+        }
         <button type="button" class="cc-btn" disabled="@isSyncing" @onclick="Sync">
             @(isSyncing ? "Mengambil..." : "Ambil kamera baru dari server")
         </button>
@@ -31,6 +42,49 @@
     @if (loaded && !mtxReachable)
     {
         <div class="cc-banner">Server rekaman tidak terjangkau — status kamera tidak diketahui</div>
+    }
+
+    @* Prompt 101: hasil sinkron penuh terakhir -- jumlah kamera dikelola vs path-nya di server rekaman. *@
+    @if (managedCount is int mc && managedInMtx is int mi && mc != mi)
+    {
+        <div class="cc-banner cc-banner-err">
+            @mc kamera dikelola dari database, tetapi hanya @mi yang ada di server rekaman. Periksa penanda di daftar kamera.
+        </div>
+    }
+
+    @if (importResult is not null)
+    {
+        <div class="cc-card">
+            <div class="cc-row">
+                <div class="cc-h cc-grow" style="margin:0">Hasil impor kode</div>
+                <button type="button" class="cc-btn cc-btn-link" @onclick="() => importResult = null">Tutup</button>
+            </div>
+            <div class="cc-sub">
+                @importResult.Imported kamera berhasil diimpor · @importResult.Skipped.Count(s => s.Reason != CctvImportSkipReason.SudahPunyaKode) dilewati
+                · @importResult.Skipped.Count(s => s.Reason == CctvImportSkipReason.SudahPunyaKode) sudah punya kode
+            </div>
+            @if (importResult.IpChanges.Count > 0)
+            {
+                <div class="cc-label" style="margin-top:8px">IP diperbarui dari server rekaman</div>
+                <ul class="cc-list">
+                    @foreach (var x in importResult.IpChanges)
+                    {
+                        <li><span class="cc-strong">@x.Name</span> (@x.MtxPath): @(x.OldIp ?? "—") → @x.NewIp</li>
+                    }
+                </ul>
+            }
+            @{ var lewat = importResult.Skipped.Where(s => s.Reason != CctvImportSkipReason.SudahPunyaKode).ToList(); }
+            @if (lewat.Count > 0)
+            {
+                <div class="cc-label" style="margin-top:8px">Dilewati</div>
+                <ul class="cc-list">
+                    @foreach (var x in lewat)
+                    {
+                        <li><span class="cc-strong">@x.Name</span> (@x.MtxPath): @x.Reason</li>
+                    }
+                </ul>
+            }
+        </div>
     }
 
     <div class="cc-table-wrap">
@@ -69,6 +123,28 @@
                             @if (c.QualitySyncStatus == CctvQualitySyncStatus.Menunggu)
                             {
                                 <div class="cc-sync-wait">menunggu sinkron</div>
+                            }
+                            @* Prompt 101: penanda kode / sinkron path *@
+                            @switch (c.QualitySyncStatus)
+                            {
+                                case CctvQualitySyncStatus.KodeBelumDiisi:
+                                    <div class="cc-sync-wait cc-c-warn">kode belum diisi — tidak ada di server rekaman</div>
+                                    break;
+                                case CctvQualitySyncStatus.KunciSalah:
+                                    <div class="cc-sync-wait cc-c-warn">kunci enkripsi belum diisi/salah</div>
+                                    break;
+                                case CctvQualitySyncStatus.IpTidakValid:
+                                    <div class="cc-sync-wait cc-c-warn">IP / port / channel tidak valid</div>
+                                    break;
+                                case CctvQualitySyncStatus.TidakDidukung:
+                                    <div class="cc-sync-wait cc-c-warn">alamat di server rekaman tidak standar</div>
+                                    break;
+                                default:
+                                    @if (!c.HasRtspSecret)
+                                    {
+                                        <div class="cc-sync-wait">kode belum diisi</div>
+                                    }
+                                    break;
                             }
                         </td>
                         <td>@(c.Area ?? "—")</td>
@@ -131,28 +207,24 @@
                     }
                 </div>
 
+                <CctvSourceFields @key="form" IdPrefix="k" Model="form.Source" />
+
                 <div class="cc-grid2">
-                    <div class="cc-field">
-                        <label class="cc-label" for="k-ip">IP</label>
-                        <input id="k-ip" class="cc-inp" @bind="form.IpAddress" maxlength="45" />
-                    </div>
                     <div class="cc-field">
                         <label class="cc-label" for="k-sn">Serial</label>
                         <input id="k-sn" class="cc-inp" @bind="form.SerialNo" maxlength="30" />
                     </div>
-                </div>
-
-                <div class="cc-grid2">
                     <div class="cc-field">
                         <label class="cc-label" for="k-nvr">Channel NVR</label>
                         <input id="k-nvr" class="cc-inp" type="number" min="0" @bind="form.NvrChannel" />
                     </div>
-                    <div class="cc-field">
-                        <span class="cc-label">Tampil di live</span>
-                        <label class="cc-check">
-                            <input type="checkbox" @bind="form.IsVisible" /> Ya, tampil di grid live
-                        </label>
-                    </div>
+                </div>
+
+                <div class="cc-field">
+                    <span class="cc-label">Tampil di live</span>
+                    <label class="cc-check">
+                        <input type="checkbox" @bind="form.IsVisible" /> Ya, tampil di grid live
+                    </label>
                 </div>
 
                 <CctvQualityField IdPrefix="k" @bind-Value="form.RecordQuality" SyncStatus="@form.QualitySyncStatus" />
@@ -240,7 +312,7 @@
         public string Name { get; set; } = string.Empty;
         public string? Area { get; set; }
         public string? MtxPath { get; set; }
-        public string? IpAddress { get; set; }
+        public CctvSourceForm Source { get; set; } = new();   // Prompt 101: IP, port, channel, user, kode
         public string? SerialNo { get; set; }
         public int? NvrChannel { get; set; }
         public int SortOrder { get; set; }
@@ -259,6 +331,13 @@
     private bool loaded;
     private bool mtxReachable = true;
 
+    // Prompt 101
+    private bool bolehKode;
+    private bool isImporting;
+    private CctvImportResultDto? importResult;
+    private int? managedCount;
+    private int? managedInMtx;
+
     private FormModel? form;
     private string? formError;
     private bool isSaving;
@@ -270,6 +349,9 @@
 
     protected override async Task OnInitializedAsync()
     {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        bolehKode = state.User.HasClaim("module", "CCTV_KODE");
+
         var lookupTask = CctvApi.GetLookupAsync();
         await Muat();
 
@@ -283,6 +365,8 @@
         var resp = await CctvApi.GetCamerasAsync();
         cameras = resp.Cameras;
         mtxReachable = resp.MtxReachable;
+        managedCount = resp.ManagedCount;
+        managedInMtx = resp.ManagedInMtxCount;
         areaSuggestions = cameras.Select(c => c.Area).Where(a => !string.IsNullOrWhiteSpace(a))
             .Select(a => a!).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(a => a).ToList();
         loaded = true;
@@ -349,7 +433,7 @@
             Name = d.Name,
             Area = d.Area,
             MtxPath = d.MtxPath,
-            IpAddress = d.IpAddress,
+            Source = CctvSourceForm.From(d),
             SerialNo = d.SerialNo,
             NvrChannel = d.NvrChannel,
             SortOrder = d.SortOrder,
@@ -394,7 +478,6 @@
                 Name = form.Name.Trim(),
                 Area = form.Area,
                 MtxPath = form.MtxPath?.Trim(),
-                IpAddress = form.IpAddress,
                 SerialNo = form.SerialNo,
                 NvrChannel = form.NvrChannel,
                 SortOrder = form.SortOrder,
@@ -402,6 +485,7 @@
                 Note = form.Note,
                 RecordQuality = form.RecordQuality
             };
+            form.Source.ApplyTo(req);
 
             var (ok, err, id) = form.CameraId.HasValue
                 ? await CctvApi.UpdateCameraAsync(form.CameraId.Value, req)
@@ -412,6 +496,10 @@
                 formError = err;
                 return;
             }
+
+            // Kode sudah tersimpan (terenkripsi) -- jangan tertinggal di form.
+            if (!string.IsNullOrEmpty(form.Source.RtspSecret)) form.Source.HasRtspSecret = true;
+            form.Source.ClearSecret();
 
             var cameraId = form.CameraId ?? id;
             var (okLink, errLink, _) = await CctvApi.SetLinksAsync(cameraId, new CctvCameraLinksRequest
@@ -489,6 +577,29 @@
         finally
         {
             isSyncing = false;
+        }
+    }
+
+    // Prompt 101: impor kode dari konfigurasi server rekaman (hanya kamera yang belum punya kode).
+    private async Task Impor()
+    {
+        isImporting = true;
+        importResult = null;
+        try
+        {
+            var (ok, err, hasil) = await CctvApi.ImportSourceAsync();
+            if (!ok || hasil is null)
+            {
+                Toast(string.IsNullOrWhiteSpace(err) ? "Impor gagal." : err);
+                return;
+            }
+
+            importResult = hasil;
+            await Muat();
+        }
+        finally
+        {
+            isImporting = false;
         }
     }
 

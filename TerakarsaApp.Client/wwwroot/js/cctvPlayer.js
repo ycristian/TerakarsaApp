@@ -508,6 +508,8 @@ window.cctvPlayer = (function () {
     //  - Playback: zoomEnable(id) -> aktif selama halaman terbuka; zoomDisable(id) saat dispose.
     var ZOOM_MAX = 8;
     var DRAG_MIN = 12;          // px; lebih kecil = dianggap klik
+    var SWIPE_MIN = 60;         // px; usap (layar sentuh) minimal sejauh ini
+    var SWIPE_RATIO = 2;        // usap = gerak mendatar >= 2x gerak tegak
     var fsZoom = null;          // instance zoom milik kotak yang sedang layar penuh (Live)
     var pinned = {};            // elementId -> instance zoom permanen (Playback)
     var suppressClick = false;
@@ -622,10 +624,18 @@ window.cctvPlayer = (function () {
     }
 
     function zoomOnDown(z, e) {
-        if (e.button !== 0 || e.target.closest('.cc-zoom-ui')) return;
+        if (e.button !== 0 || e.target.closest('.cc-zoom-ui, .cc-fsnav')) return;
         var p = zoomPoint(z, e);
-        z.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, id: e.pointerId };
+        z.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, id: e.pointerId, touch: e.pointerType === 'touch' };
         try { z.box.setPointerCapture(e.pointerId); } catch (err) { }
+    }
+
+    // Layar sentuh, Live, belum di-zoom: seret yang dominan mendatar = usap ganti kamera, bukan zoom.
+    // Zoom dengan jari tetap bisa lewat seret miring/tegak.
+    function zoomIsSwipe(z, d) {
+        if (!d.touch || z.s > 1 || !navRef || !nav || nav.box !== z.box) return false;
+        var dx = Math.abs(d.x1 - d.x0), dy = Math.abs(d.y1 - d.y0);
+        return dx >= DRAG_MIN && dx >= SWIPE_RATIO * dy;
     }
 
     function zoomOnMove(z, e) {
@@ -635,6 +645,7 @@ window.cctvPlayer = (function () {
         d.x1 = p.x; d.y1 = p.y;
         var sel = z.sel.style;
         if (Math.abs(d.x1 - d.x0) < DRAG_MIN && Math.abs(d.y1 - d.y0) < DRAG_MIN) { sel.display = 'none'; return; }
+        if (zoomIsSwipe(z, d)) { sel.display = 'none'; return; }
         var r = zoomSelRect(z, d);
         sel.display = 'block';
         sel.left = r.x + 'px';
@@ -656,6 +667,12 @@ window.cctvPlayer = (function () {
         // seret = zoom, BUKAN klik: klik yang menyusul jangan sampai diproses halaman
         suppressClick = true;
         setTimeout(function () { suppressClick = false; }, 400);
+
+        if (zoomIsSwipe(z, d)) {
+            // usap kiri (jari ke kiri) = kamera berikutnya, usap kanan = sebelumnya
+            if (Math.abs(d.x1 - d.x0) >= SWIPE_MIN) navGeser(d.x1 < d.x0 ? 1 : -1);
+            return;
+        }
 
         var r = zoomSelRect(z, d);
         if (r.w < DRAG_MIN) return;
@@ -691,9 +708,126 @@ window.cctvPlayer = (function () {
         var f = fsElement();
         var box = f && f.classList && f.classList.contains('cc-video') && !f.dataset.ccZoomPinned ? f : null;
         if (fsZoom && fsZoom.box !== box) { zoomDestroy(fsZoom); fsZoom = null; }
-        if (box && !fsZoom) fsZoom = zoomCreate(box, 'Seret kotak untuk zoom · klik untuk keluar');
+        if (box && !fsZoom) {
+            fsZoom = zoomCreate(box, navRef
+                ? 'Seret kotak untuk zoom · ← → / usap ganti kamera · klik untuk keluar'
+                : 'Seret kotak untuk zoom · klik untuk keluar');
+        }
+        navSync(navRef ? box : null);
         zoomRefreshAll();   // ukuran kotak berubah
     }
+
+    // ---------- Live: ganti kamera saat satu kamera layar penuh (2026-11-25) ----------
+    // Tombol ‹ › di bawah tengah kotak + panah kiri/kanan keyboard. Urutan & pindah halaman diurus
+    // .NET Live.FsGeser(cameraId, arah) -> id kamera tujuan (0 = tidak ada).
+    // Kamera lama keluar layar penuh DULU (kembali ke dinding/grid), baru kamera tujuan masuk: kalau
+    // langsung bertumpuk, "klik untuk keluar" hanya kembali ke kamera sebelumnya.
+    var navRef = null;          // DotNetObjectReference halaman Live (null = fitur mati)
+    var nav = null;             // { box, el }
+    var navBusy = false;
+
+    function navCreate(box) {
+        var el = document.createElement('div');
+        el.className = 'cc-fsnav';
+        var nameEl = box.parentElement && box.parentElement.querySelector('.cc-cam-name');
+        var label = document.createElement('span');
+        label.className = 'cc-fsnav-name';
+        // node teks pertama saja (tanpa badge HD)
+        label.textContent = nameEl && nameEl.firstChild ? nameEl.firstChild.textContent.trim() : '';
+        el.appendChild(navBtn('‹ Sebelumnya', 'Kamera sebelumnya (←)', -1));
+        el.appendChild(label);
+        el.appendChild(navBtn('Berikutnya ›', 'Kamera berikutnya (→)', 1));
+        box.appendChild(el);
+        return { box: box, el: el };
+    }
+
+    function navBtn(text, title, dir) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cc-fsnav-btn';
+        b.textContent = text;
+        b.title = title;
+        b.addEventListener('click', function (e) {
+            // jangan sampai ke handler klik Blazor (klik kotak = keluar layar penuh)
+            e.stopPropagation();
+            e.preventDefault();
+            navGeser(dir);
+        });
+        return b;
+    }
+
+    function navSync(box) {
+        if (nav && nav.box !== box) { nav.el.remove(); nav = null; }
+        if (box && !nav) nav = navCreate(box);
+    }
+
+    function navGeser(dir) {
+        if (navBusy || !navRef || !nav) return;
+        var id = parseInt(nav.box.id.replace('cc-box-', ''), 10);
+        if (!id) return;
+        var ref = navRef;
+        navBusy = true;
+        Promise.resolve(keluarFs())
+            .catch(function () { })
+            .then(function () { return ref.invokeMethodAsync('FsGeser', id, dir); })
+            .then(function (target) {
+                if (!target) return;
+                var el = document.getElementById('cc-box-' + target);
+                var req = el && (el.requestFullscreen || el.webkitRequestFullscreen);
+                if (!req) return;
+                var pr = req.call(el);
+                if (pr && pr.catch) return pr.catch(function () { });
+            })
+            .catch(function () { })
+            .then(function () { navBusy = false; });
+    }
+
+    function liveNavEnable(dotnet) { navRef = dotnet; }
+
+    function liveNavDisable() {
+        navRef = null;
+        navSync(null);
+    }
+
+    document.addEventListener('keydown', function (e) {
+        if (!navRef || !nav || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        navGeser(e.key === 'ArrowLeft' ? -1 : 1);
+    });
+
+    // ---------- Live: usap kiri/kanan di grid / dinding = ganti halaman (2026-11-27) ----------
+    // Layar sentuh: usap mendatar di area kartu kamera -> .NET Live.SwipeHalaman(arah).
+    // Usap kiri (jari ke kiri) = halaman berikutnya. Saat satu kamera layar penuh, usap diurus zoom
+    // (zoomIsSwipe -> ganti kamera), bukan di sini. Listener pasif: scroll tegak tetap normal.
+    var swipe = null;           // { x, y, t }
+
+    document.addEventListener('touchstart', function (e) {
+        swipe = null;
+        if (!navRef || e.touches.length !== 1) return;
+        var f = fsElement();
+        if (f && f.classList && f.classList.contains('cc-video')) return;
+        var t = e.target;
+        if (!t.closest || !t.closest('#cc-wall .cc-grid') || t.closest('input, select, textarea')) return;
+        var p = e.touches[0];
+        swipe = { x: p.clientX, y: p.clientY, t: Date.now() };
+    }, { passive: true });
+
+    document.addEventListener('touchmove', function (e) {
+        if (swipe && e.touches.length !== 1) swipe = null;   // cubit / dua jari -> bukan usap
+    }, { passive: true });
+
+    document.addEventListener('touchend', function (e) {
+        var s = swipe;
+        swipe = null;
+        if (!s || !navRef || e.changedTouches.length < 1) return;
+        var p = e.changedTouches[0];
+        var dx = p.clientX - s.x, dy = p.clientY - s.y;
+        if (Date.now() - s.t > 800 || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < SWIPE_RATIO * Math.abs(dy)) return;
+        navRef.invokeMethodAsync('SwipeHalaman', dx < 0 ? 1 : -1).catch(function () { });
+    }, { passive: true });
+
+    document.addEventListener('touchcancel', function () { swipe = null; }, { passive: true });
 
     // Playback: zoom permanen pada kotak video.
     function zoomEnable(elementId) {
@@ -735,6 +869,7 @@ window.cctvPlayer = (function () {
         watchVisibility: watchVisibility, unwatchVisibility: unwatchVisibility,
         playClip: playClip, clipInfo: clipInfo, seekBy: seekBy, seekTo: seekTo, togglePause: togglePause,
         setRate: setRate, stopClip: stopClip, download: download, clickRatio: clickRatio,
-        zoomEnable: zoomEnable, zoomDisable: zoomDisable, zoomReset: zoomReset
+        zoomEnable: zoomEnable, zoomDisable: zoomDisable, zoomReset: zoomReset,
+        liveNavEnable: liveNavEnable, liveNavDisable: liveNavDisable
     };
 })();

@@ -1,0 +1,58 @@
+@using Microsoft.AspNetCore.Components.Authorization
+@using TerakarsaApp.Shared.Cctv
+@inject AuthenticationStateProvider AuthStateProvider
+
+@* Prompt 101: IP / port / channel kamera (semua yang boleh edit kamera) + user RTSP & kode verifikasi
+   (hanya pemilik module CCTV_KODE). Dipakai form /cctv/kamera dan popup Ubah kamera di Live.
+   Kode tidak pernah dikirim API ke browser: field selalu kosong saat dibuka, kosong saat simpan = tidak diubah. *@
+
+<div class="cc-grid3">
+    <div class="cc-field">
+        <label class="cc-label" for="@($"{IdPrefix}-ip")">IP kamera</label>
+        <input id="@($"{IdPrefix}-ip")" class="cc-inp" @bind="Model.IpAddress" maxlength="45" placeholder="mis. 192.168.8.78" />
+    </div>
+    <div class="cc-field">
+        <label class="cc-label" for="@($"{IdPrefix}-port")">Port</label>
+        <input id="@($"{IdPrefix}-port")" class="cc-inp" type="number" min="1" max="65535" @bind="Model.RtspPort" />
+    </div>
+    <div class="cc-field">
+        <label class="cc-label" for="@($"{IdPrefix}-ch")">Channel</label>
+        <input id="@($"{IdPrefix}-ch")" class="cc-inp" type="number" min="1" max="999" @bind="Model.RtspChannel" />
+    </div>
+</div>
+
+@if (bolehKode)
+{
+    <div class="cc-grid2">
+        <div class="cc-field">
+            <label class="cc-label" for="@($"{IdPrefix}-user")">User RTSP</label>
+            <input id="@($"{IdPrefix}-user")" class="cc-inp" @bind="Model.RtspUser" maxlength="64" autocomplete="off"
+                   placeholder="@(Model.HasRtspSecret ? "tersimpan — isi untuk mengganti" : "admin")" />
+        </div>
+        <div class="cc-field">
+            <label class="cc-label" for="@($"{IdPrefix}-kode")">Kode verifikasi</label>
+            <input id="@($"{IdPrefix}-kode")" class="cc-inp" type="password" @bind="Model.RtspSecret" maxlength="128"
+                   autocomplete="new-password"
+                   placeholder="@(Model.HasRtspSecret ? "tersimpan — isi untuk mengganti" : "belum diisi")" />
+        </div>
+    </div>
+}
+else if (!Model.HasRtspSecret)
+{
+    <div class="cc-hint">Kode verifikasi kamera belum diisi. Hanya pemilik akses "CCTV — kode kamera" yang bisa mengisinya.</div>
+}
+
+<div class="cc-hint" style="margin-bottom:12px">Sebelum menambah kamera: kamera sudah online di aplikasi EZVIZ, RTSP sudah dinyalakan, dan kamera sudah di-bypass + diberi IP tetap di MikroTik.</div>
+
+@code {
+    [Parameter] public string IdPrefix { get; set; } = "s";
+    [Parameter, EditorRequired] public CctvSourceForm Model { get; set; } = new();
+
+    private bool bolehKode;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        bolehKode = state.User.HasClaim("module", "CCTV_KODE");
+    }
+}

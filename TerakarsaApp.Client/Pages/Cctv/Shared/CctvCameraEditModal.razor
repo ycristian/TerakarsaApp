@@ -47,28 +47,24 @@
                 </div>
             </div>
 
+            <CctvSourceFields IdPrefix="ce" Model="form.Source" />
+
             <div class="cc-grid2">
-                <div class="cc-field">
-                    <label class="cc-label" for="ce-ip">IP</label>
-                    <input id="ce-ip" class="cc-inp" @bind="form.IpAddress" maxlength="45" />
-                </div>
                 <div class="cc-field">
                     <label class="cc-label" for="ce-sn">Serial</label>
                     <input id="ce-sn" class="cc-inp" @bind="form.SerialNo" maxlength="30" />
                 </div>
-            </div>
-
-            <div class="cc-grid2">
                 <div class="cc-field">
                     <label class="cc-label" for="ce-nvr">Channel NVR</label>
                     <input id="ce-nvr" class="cc-inp" type="number" min="0" @bind="form.NvrChannel" />
                 </div>
-                <div class="cc-field">
-                    <span class="cc-label">Tampil di live</span>
-                    <label class="cc-check">
-                        <input type="checkbox" @bind="form.IsVisible" /> Ya, tampil di grid live
-                    </label>
-                </div>
+            </div>
+
+            <div class="cc-field">
+                <span class="cc-label">Tampil di live</span>
+                <label class="cc-check">
+                    <input type="checkbox" @bind="form.IsVisible" /> Ya, tampil di grid live
+                </label>
             </div>
 
             <CctvQualityField IdPrefix="ce" @bind-Value="form.RecordQuality" SyncStatus="@form.QualitySyncStatus" />
@@ -146,7 +142,7 @@
         public string Name { get; set; } = string.Empty;
         public string? Area { get; set; }
         public string MtxPath { get; set; } = string.Empty;
-        public string? IpAddress { get; set; }
+        public CctvSourceForm Source { get; set; } = new();   // Prompt 101
         public string? SerialNo { get; set; }
         public int? NvrChannel { get; set; }
         public int SortOrder { get; set; }
@@ -184,7 +180,7 @@
             Name = d.Name,
             Area = d.Area,
             MtxPath = d.MtxPath,
-            IpAddress = d.IpAddress,
+            Source = CctvSourceForm.From(d),
             SerialNo = d.SerialNo,
             NvrChannel = d.NvrChannel,
             SortOrder = d.SortOrder,
@@ -231,24 +227,27 @@
         isSaving = true;
         try
         {
-            var (ok, err, _) = await CctvApi.UpdateCameraAsync(CameraId, new CctvCameraSaveRequest
+            var req = new CctvCameraSaveRequest
             {
                 Name = form.Name.Trim(),
                 Area = form.Area,
                 MtxPath = form.MtxPath,
-                IpAddress = form.IpAddress,
                 SerialNo = form.SerialNo,
                 NvrChannel = form.NvrChannel,
                 SortOrder = form.SortOrder,
                 IsVisible = form.IsVisible,
                 Note = form.Note,
                 RecordQuality = form.RecordQuality
-            });
+            };
+            form.Source.ApplyTo(req);
+            var (ok, err, _) = await CctvApi.UpdateCameraAsync(CameraId, req);
             if (!ok)
             {
                 formError = err;
                 return;
             }
+            if (!string.IsNullOrEmpty(form.Source.RtspSecret)) form.Source.HasRtspSecret = true;
+            form.Source.ClearSecret();
 
             var (okLink, errLink, _) = await CctvApi.SetLinksAsync(CameraId, new CctvCameraLinksRequest
             {

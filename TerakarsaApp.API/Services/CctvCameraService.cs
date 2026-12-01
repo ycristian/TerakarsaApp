@@ -14,12 +14,14 @@ public class CctvCameraService
     private readonly AppDbContext _db;
     private readonly CctvMediaMtxClient _mtx;
     private readonly CctvQualitySync _qualitySync;
+    private readonly CctvSecretProtector _protector;
 
-    public CctvCameraService(AppDbContext db, CctvMediaMtxClient mtx, CctvQualitySync qualitySync)
+    public CctvCameraService(AppDbContext db, CctvMediaMtxClient mtx, CctvQualitySync qualitySync, CctvSecretProtector protector)
     {
         _db = db;
         _mtx = mtx;
         _qualitySync = qualitySync;
+        _protector = protector;
     }
 
     // Baris mentah SP (tanpa Status/Codec -- kolom itu tidak ada di result set).
@@ -36,6 +38,9 @@ public class CctvCameraService
         public bool IsVisible { get; set; }
         public string? Note { get; set; }
         public string RecordQuality { get; set; } = CctvRecordQuality.Sub;   // Prompt 97
+        public int RtspPort { get; set; } = CctvRtspSource.DefaultPort;      // Prompt 101
+        public int RtspChannel { get; set; } = CctvRtspSource.DefaultChannel;
+        public bool HasRtspSecret { get; set; }
         public string? ResourceNames { get; set; }
         public string? DivisionNames { get; set; }
     }
@@ -78,6 +83,9 @@ public class CctvCameraService
                 DivisionNames = r.DivisionNames,
                 RecordQuality = r.RecordQuality,
                 QualitySyncStatus = _qualitySync.GetStatus(r.MtxPath),
+                HasRtspSecret = r.HasRtspSecret,
+                RtspPort = r.RtspPort,
+                RtspChannel = r.RtspChannel,
                 Status =!mtx.Reachable ? CctvCameraStatus.Unknown
                     : p is { Ready: true } ? CctvCameraStatus.Online
                     : CctvCameraStatus.Offline,
@@ -86,7 +94,14 @@ public class CctvCameraService
             };
         }).ToList();
 
-        return new CctvCameraListResponse { MtxReachable = mtx.Reachable, Cameras = cameras };
+        var (managed, inMtx) = _qualitySync.LastCounts;
+        return new CctvCameraListResponse
+        {
+            MtxReachable = mtx.Reachable,
+            Cameras = cameras,
+            ManagedCount = managed,
+            ManagedInMtxCount = inMtx
+        };
     }
 
     // cctv.SIS_Camera_Get: result set 1 = detail, result set 2 = tautan.
@@ -120,7 +135,10 @@ public class CctvCameraService
                 SortOrder = reader.GetInt32(reader.GetOrdinal("SortOrder")),
                 IsVisible = reader.GetBoolean(reader.GetOrdinal("IsVisible")),
                 Note = Str(reader, "Note"),
-                RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub
+                RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub,
+                RtspPort = reader.GetInt32(reader.GetOrdinal("RtspPort")),
+                RtspChannel = reader.GetInt32(reader.GetOrdinal("RtspChannel")),
+                HasRtspSecret = reader.GetBoolean(reader.GetOrdinal("HasRtspSecret"))
             };
             hasil.QualitySyncStatus = _qualitySync.GetStatus(hasil.MtxPath);
 
@@ -152,56 +170,261 @@ public class CctvCameraService
 
     // ==================== MUTASI ====================
 
-    // Kamera baru dengan kualitas MAIN diterapkan oleh tick background berikutnya (CctvQualitySyncHostedService).
-    public Task<(bool Success, string Error, int Id)> CreateAsync(CctvCameraSaveRequest r, int userId) =>
-        ManageAsync(
+    private const string KunciBelumDiisi =
+        "Kunci enkripsi kode kamera (Cctv:CameraSecretKey) belum diisi / salah di server — kode tidak bisa disimpan.";
+
+    // Prompt 101: simpan ke DB dulu, lalu langsung coba terapkan ke MediaMTX (dikelola: add/patch;
+    // tidak dikelola: kualitas Prompt 97). Gagal menerapkan TIDAK menggagalkan simpan.
+    // Kode dari request dienkripsi di sini -- SP / DB tidak pernah melihat kode asli.
+    public async Task<(bool Success, string Error, int Id)> CreateAsync(CctvCameraSaveRequest r, int userId)
+    {
+        var secret = EncryptSecret(r.RtspSecret, out var errKunci);
+        if (errKunci is not null) return (false, errKunci, 0);
+
+        var hasil = await ManageAsync(
             @"EXEC cctv.SIS_Camera_Manage @Action = 'CREATE', @Name = @Name, @Area = @Area, @MtxPath = @MtxPath,
                 @IpAddress = @IpAddress, @SerialNo = @SerialNo, @NvrChannel = @NvrChannel,
                 @SortOrder = @SortOrder, @IsVisible = @IsVisible, @Note = @Note,
-                @RecordQuality = @RecordQuality, @UserId = @UserId",
+                @RecordQuality = @RecordQuality, @RtspPort = @RtspPort, @RtspChannel = @RtspChannel,
+                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @UserId = @UserId",
             P("@Name", r.Name), P("@Area", r.Area), P("@MtxPath", r.MtxPath),
-            P("@IpAddress", r.IpAddress), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
+            P("@IpAddress", NullIfEmpty(r.IpAddress)), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
             P("@SortOrder", r.SortOrder), P("@IsVisible", r.IsVisible), P("@Note", r.Note),
-            P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@UserId", userId));
+            P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@RtspPort", r.RtspPort), P("@RtspChannel", r.RtspChannel),
+            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@UserId", userId));
 
-    // Prompt 97: simpan ke DB dulu, lalu langsung coba terapkan kualitas ke MediaMTX.
-    // Gagal menerapkan (MediaMTX mati / PATCH gagal) TIDAK menggagalkan simpan -> status "menunggu sinkron".
+        if (hasil.Success && hasil.Id > 0) await TerapkanAsync(hasil.Id);
+        return hasil;
+    }
+
+    // Prompt 97/101: field yang null tidak diubah (seret urutan di Live tidak membawa kualitas/port/kode,
+    // user tanpa module CCTV_KODE tidak membawa user/kode).
     public async Task<(bool Success, string Error, int Id)> UpdateAsync(int cameraId, CctvCameraSaveRequest r, int userId)
     {
+        var secret = EncryptSecret(r.RtspSecret, out var errKunci);
+        if (errKunci is not null) return (false, errKunci, 0);
+
         var hasil = await ManageAsync(
             @"EXEC cctv.SIS_Camera_Manage @Action = 'UPDATE', @CameraId = @CameraId, @Name = @Name, @Area = @Area,
                 @IpAddress = @IpAddress, @SerialNo = @SerialNo, @NvrChannel = @NvrChannel,
                 @SortOrder = @SortOrder, @IsVisible = @IsVisible, @Note = @Note,
-                @RecordQuality = @RecordQuality, @UserId = @UserId",
+                @RecordQuality = @RecordQuality, @RtspPort = @RtspPort, @RtspChannel = @RtspChannel,
+                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @UserId = @UserId",
             P("@CameraId", cameraId), P("@Name", r.Name), P("@Area", r.Area),
-            P("@IpAddress", r.IpAddress), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
+            P("@IpAddress", NullIfEmpty(r.IpAddress)), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
             P("@SortOrder", r.SortOrder), P("@IsVisible", r.IsVisible), P("@Note", r.Note),
-            P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@UserId", userId));
+            P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@RtspPort", r.RtspPort), P("@RtspChannel", r.RtspChannel),
+            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@UserId", userId));
 
-        if (hasil.Success && !string.IsNullOrWhiteSpace(r.RecordQuality))
+        var adaUbahSource = !string.IsNullOrWhiteSpace(r.RecordQuality) || r.RtspPort.HasValue
+                            || r.RtspChannel.HasValue || r.HasCredential;
+        if (hasil.Success && adaUbahSource) await TerapkanAsync(cameraId);
+        return hasil;
+    }
+
+    // Prompt 101: hapus kamera (soft delete) lalu hapus path-nya dari MediaMTX -- hanya kalau path itu
+    // pernah dikelola (punya kode) dan tidak dipakai kamera hidup lain. Gagal -> diulang tick berikutnya
+    // (SIS_Camera_SyncList result set 2). File rekaman di disk tidak dihapus.
+    public async Task<(bool Success, string Error, int Id)> DeleteAsync(int cameraId, int userId)
+    {
+        CctvSyncTargets? sebelum = null;
+        try { sebelum = await GetSyncTargetsAsync(); }
+        catch (SqlException) { }   // tidak menghalangi hapus -- tick berikutnya yang menghapus path
+
+        var hasil = await ManageAsync(
+            "EXEC cctv.SIS_Camera_Manage @Action = 'DELETE', @CameraId = @CameraId, @UserId = @UserId",
+            P("@CameraId", cameraId), P("@UserId", userId));
+
+        var cam = sebelum?.Cameras.FirstOrDefault(c => c.CameraId == cameraId);
+        if (hasil.Success && cam is { RtspSecret.Length: > 0 }
+            && sebelum!.Cameras.All(c => c.CameraId == cameraId
+                                         || !string.Equals(c.MtxPath, cam.MtxPath, StringComparison.OrdinalIgnoreCase)))
         {
-            // Nilai dari DB (sumber kebenaran), bukan dari request.
-            var detail = await GetByIdAsync(cameraId);
-            if (detail is not null)
-                await _qualitySync.ApplyAsync(_mtx, detail.MtxPath, detail.RecordQuality, CancellationToken.None);
+            await _qualitySync.DeletePathAsync(_mtx, cam.MtxPath, CancellationToken.None);
         }
 
         return hasil;
     }
 
-    // Prompt 97: target sinkron kualitas -- semua kamera hidup (tampil atau tidak) di cctv.cameras.
-    public async Task<List<(string MtxPath, string RecordQuality)>> GetQualityTargetsAsync(CancellationToken ct = default)
+    // Terapkan satu kamera ke MediaMTX dengan nilai dari DB (sumber kebenaran), bukan dari request.
+    private async Task TerapkanAsync(int cameraId)
     {
-        var rows = await _db.Database
-            .SqlQueryRaw<CameraRow>("EXEC cctv.SIS_Camera_List @OnlyVisible = 0, @Area = NULL")
-            .ToListAsync(ct);
-        return rows.Select(r => (r.MtxPath, r.RecordQuality)).ToList();
+        if (!_qualitySync.Enabled) return;
+        try
+        {
+            var targets = await GetSyncTargetsAsync();
+            var cam = targets.Cameras.FirstOrDefault(c => c.CameraId == cameraId);
+            if (cam is not null) await _qualitySync.ApplyCameraAsync(_mtx, cam, CancellationToken.None);
+        }
+        catch (SqlException)
+        {
+            // simpan sudah berhasil; tick background berikutnya yang menerapkan
+        }
     }
 
-    public Task<(bool Success, string Error, int Id)> DeleteAsync(int cameraId, int userId) =>
-        ManageAsync(
-            "EXEC cctv.SIS_Camera_Manage @Action = 'DELETE', @CameraId = @CameraId, @UserId = @UserId",
-            P("@CameraId", cameraId), P("@UserId", userId));
+    // Prompt 101: data lengkap untuk sinkron path (termasuk kode TERENKRIPSI). Hanya untuk API.
+    public async Task<CctvSyncTargets> GetSyncTargetsAsync(CancellationToken ct = default)
+    {
+        var cameras = new List<CctvSyncCamera>();
+        var deleted = new List<string>();
+        var conn = (SqlConnection)_db.Database.GetDbConnection();
+        var wasClosed = conn.State != ConnectionState.Open;
+        if (wasClosed) await conn.OpenAsync(ct);
+
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "cctv.SIS_Camera_SyncList";
+            cmd.CommandType = CommandType.StoredProcedure;
+
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            var iSecret = reader.GetOrdinal("RtspSecret");
+            while (await reader.ReadAsync(ct))
+            {
+                cameras.Add(new CctvSyncCamera
+                {
+                    CameraId = reader.GetInt32(reader.GetOrdinal("CameraId")),
+                    Name = reader.GetString(reader.GetOrdinal("Name")),
+                    MtxPath = reader.GetString(reader.GetOrdinal("MtxPath")),
+                    IpAddress = Str(reader, "IpAddress"),
+                    RtspPort = reader.GetInt32(reader.GetOrdinal("RtspPort")),
+                    RtspUser = Str(reader, "RtspUser"),
+                    RtspChannel = reader.GetInt32(reader.GetOrdinal("RtspChannel")),
+                    RtspSecret = reader.IsDBNull(iSecret) ? null : (byte[])reader.GetValue(iSecret),
+                    MtxExtraJson = Str(reader, "MtxExtraJson"),
+                    RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub
+                });
+            }
+
+            if (await reader.NextResultAsync(ct))
+            {
+                while (await reader.ReadAsync(ct)) deleted.Add(reader.GetString(0));
+            }
+
+            return new CctvSyncTargets(cameras, deleted);
+        }
+        finally
+        {
+            if (wasClosed) await conn.CloseAsync();
+        }
+    }
+
+    // ==================== Prompt 101: impor kode dari MediaMTX ====================
+    // Untuk tiap kamera hidup yang BELUM punya kode: GET config path -> urai source -> simpan IP (timpa),
+    // port, user, channel, kode (terenkripsi), dan setting path yang beda dari pathdefaults.
+    // record_quality tidak diubah. Hanya MEMBACA MediaMTX. Ringkasan tanpa user / kode.
+    public async Task<(bool Success, string Error, CctvImportResultDto? Result)> ImportSourcesAsync(int userId, CancellationToken ct = default)
+    {
+        if (!_protector.IsKeyValid)
+            return (false, "Kunci enkripsi kode kamera (Cctv:CameraSecretKey) belum diisi / salah di server — impor dibatalkan.", null);
+
+        var defaults = await _mtx.GetPathDefaultsAsync(ct);
+        if (defaults.Outcome == CctvMtxCallOutcome.Unreachable)
+            return (false, "Server rekaman tidak terjangkau — impor dibatalkan.", null);
+        if (defaults.Outcome != CctvMtxCallOutcome.Ok || defaults.Config is null)
+            return (false, $"Server rekaman menolak membaca setting bawaan path (HTTP {defaults.StatusCode}) — impor dibatalkan.", null);
+
+        var targets = await GetSyncTargetsAsync(ct);
+        var hasil = new CctvImportResultDto();
+        var mtxMati = false;
+
+        foreach (var cam in targets.Cameras)
+        {
+            void Lewati(string alasan) =>
+                hasil.Skipped.Add(new CctvImportSkipDto { Name = cam.Name, MtxPath = cam.MtxPath, Reason = alasan });
+
+            if (cam.RtspSecret is { Length: > 0 })
+            {
+                Lewati(CctvImportSkipReason.SudahPunyaKode);
+                continue;
+            }
+            if (mtxMati)
+            {
+                Lewati(CctvImportSkipReason.GagalDibaca);
+                continue;
+            }
+
+            var conf = await _mtx.GetConfigPathAsync(cam.MtxPath, ct);
+            if (conf.Outcome == CctvMtxCallOutcome.NotFound)
+            {
+                Lewati(CctvImportSkipReason.PathTidakAda);
+                continue;
+            }
+            if (conf.Outcome != CctvMtxCallOutcome.Ok || conf.Config is null)
+            {
+                mtxMati = conf.Outcome == CctvMtxCallOutcome.Unreachable;
+                Lewati(CctvImportSkipReason.GagalDibaca);
+                continue;
+            }
+
+            var source = conf.Config.TryGetPropertyValue("source", out var s) && s is System.Text.Json.Nodes.JsonValue v
+                                                                               && v.TryGetValue<string>(out var str)
+                ? str
+                : null;
+            if (!CctvRtspSource.TryParse(source, out var parts))
+            {
+                Lewati(CctvImportSkipReason.PolaTidakDidukung);
+                continue;
+            }
+
+            var extra = CctvRtspSource.SelectExtraJson(conf.Config, defaults.Config);
+            var simpan = await ManageAsync(
+                @"EXEC cctv.SIS_Camera_Manage @Action = 'IMPORT_SOURCE', @CameraId = @CameraId, @IpAddress = @IpAddress,
+                    @RtspPort = @RtspPort, @RtspUser = @RtspUser, @RtspChannel = @RtspChannel,
+                    @RtspSecret = @RtspSecret, @MtxExtraJson = @MtxExtraJson, @UserId = @UserId",
+                P("@CameraId", cam.CameraId), P("@IpAddress", parts!.Host), P("@RtspPort", parts.Port),
+                P("@RtspUser", parts.User), P("@RtspChannel", parts.Channel),
+                SecretParam(_protector.Protect(parts.Secret)),
+                new SqlParameter("@MtxExtraJson", SqlDbType.NVarChar, -1) { Value = (object?)extra ?? DBNull.Value },
+                P("@UserId", userId));
+
+            if (!simpan.Success)
+            {
+                Lewati(CctvImportSkipReason.GagalDisimpan);
+                continue;
+            }
+            if (simpan.Id <= 0)
+            {
+                Lewati(CctvImportSkipReason.SudahPunyaKode);   // diisi orang lain di antara baca & simpan
+                continue;
+            }
+
+            hasil.Imported++;
+            if (!string.Equals(cam.IpAddress?.Trim(), parts.Host, StringComparison.OrdinalIgnoreCase))
+            {
+                hasil.IpChanges.Add(new CctvImportIpChangeDto
+                {
+                    Name = cam.Name,
+                    MtxPath = cam.MtxPath,
+                    OldIp = cam.IpAddress,
+                    NewIp = parts.Host
+                });
+            }
+        }
+
+        return (true, string.Empty, hasil);
+    }
+
+    private byte[]? EncryptSecret(string? secret, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrEmpty(secret)) return null;
+        if (secret.Length > 128)
+        {
+            error = "Kode verifikasi terlalu panjang (maksimal 128 karakter).";
+            return null;
+        }
+        if (!_protector.IsKeyValid)
+        {
+            error = KunciBelumDiisi;
+            return null;
+        }
+        return _protector.Protect(secret);
+    }
+
+    // Selalu bertipe varbinary (NULL nvarchar tidak bisa dikonversi implisit ke varbinary).
+    private static SqlParameter SecretParam(byte[]? secret) =>
+        new("@RtspSecret", SqlDbType.VarBinary, 512) { Value = (object?)secret ?? DBNull.Value };
 
     public Task<(bool Success, string Error, int Id)> SetLinksAsync(int cameraId, CctvCameraLinksRequest r, int userId) =>
         ManageAsync(

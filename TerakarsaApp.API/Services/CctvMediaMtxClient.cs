@@ -33,7 +33,17 @@ public class CctvOptions
     public string PublicWebRtcBaseUrl { get; set; } = string.Empty;
 
     // Prompt 97: interval (detik) background service sinkron kualitas rekaman ke MediaMTX.
+    // Prompt 101: interval yang sama dipakai sinkron path penuh (add / patch / delete).
     public int QualitySyncSeconds { get; set; } = 30;
+
+    // Prompt 101: kunci AES-GCM 32 byte (base64) untuk cctv.cameras.rtsp_secret. Diisi di server
+    // (appsettings server / env var Cctv__CameraSecretKey), dev lewat user-secrets. KOSONG di repo.
+    // Kosong / salah: API tetap start, kamera yang punya kode tidak disentuh di MediaMTX.
+    public string CameraSecretKey { get; set; } = string.Empty;
+
+    // Prompt 101: false = API ini tidak pernah mengubah konfigurasi path MediaMTX (hosted service
+    // sinkron + penerapan langsung saat simpan/hapus). Dev (DB produksi) = false.
+    public bool PathSyncEnabled { get; set; } = true;
 
     // Prompt 98: jaringan pabrik untuk TV CCTV (dalam/luar pabrik). Null/kosong = bawaan
     // CctvTvNetworkResolver.DefaultLanCidrs. Sengaja tanpa nilai awal di sini: binder konfigurasi
@@ -106,6 +116,13 @@ public enum CctvMtxCallOutcome { Ok, NotFound, Unreachable, Failed }
 
 // Source berisi kredensial kamera -- JANGAN di-log / diserialisasi. ToString() disamarkan.
 public record CctvMtxSourceResult(CctvMtxCallOutcome Outcome, string? Source, int? StatusCode = null)
+{
+    public override string ToString() => $"{Outcome} (status {StatusCode})";
+}
+
+// Prompt 101: konfigurasi lengkap satu path (atau pathdefaults). Config memuat "source" berisi
+// kredensial kamera -- JANGAN di-log / diserialisasi / dikirim ke browser. ToString() disamarkan.
+public record CctvMtxPathConfig(CctvMtxCallOutcome Outcome, System.Text.Json.Nodes.JsonObject? Config, int? StatusCode = null)
 {
     public override string ToString() => $"{Outcome} (status {StatusCode})";
 }
@@ -304,6 +321,42 @@ public class CctvMediaMtxClient
         {
             if (ct.IsCancellationRequested) throw;
             return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    // ==================== Prompt 101: konfigurasi path lengkap (impor kode) ====================
+    // Hasil memuat source berisi kredensial kamera; method ini TIDAK menulis log.
+
+    //   GET {MtxApiBaseUrl}/v3/config/paths/get/{name}  -> seluruh konfigurasi path (JSON object)
+    public Task<CctvMtxPathConfig> GetConfigPathAsync(string path, CancellationToken ct = default) =>
+        GetConfigObjectAsync($"/v3/config/paths/get/{Uri.EscapeDataString(path)}", ct);
+
+    //   GET {MtxApiBaseUrl}/v3/config/pathdefaults/get  -> nilai bawaan semua path
+    public Task<CctvMtxPathConfig> GetPathDefaultsAsync(CancellationToken ct = default) =>
+        GetConfigObjectAsync("/v3/config/pathdefaults/get", ct);
+
+    private async Task<CctvMtxPathConfig> GetConfigObjectAsync(string relative, CancellationToken ct)
+    {
+        var url = _options.MtxApiBaseUrl.TrimEnd('/') + relative;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound) return new(CctvMtxCallOutcome.NotFound, null, 404);
+            if (!resp.IsSuccessStatusCode) return new(CctvMtxCallOutcome.Failed, null, (int)resp.StatusCode);
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            var node = await System.Text.Json.Nodes.JsonNode.ParseAsync(stream, cancellationToken: ct);
+            return node is System.Text.Json.Nodes.JsonObject obj
+                ? new(CctvMtxCallOutcome.Ok, obj, (int)resp.StatusCode)
+                : new(CctvMtxCallOutcome.Failed, null, (int)resp.StatusCode);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return new(CctvMtxCallOutcome.Unreachable, null);
         }
     }
 

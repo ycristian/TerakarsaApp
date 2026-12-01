@@ -1,7 +1,9 @@
 namespace TerakarsaApp.Shared.Cctv;
 
 // Prompt 91: DTO master kamera module CCTV (schema cctv).
-// Kamera = satu path MediaMTX. Terakarsa tidak pernah menyimpan kredensial kamera.
+// Kamera = satu path MediaMTX. Prompt 101: kode verifikasi kamera disimpan TERENKRIPSI di DB dan
+// TIDAK PERNAH ada di DTO response (hanya HasRtspSecret). Request simpan boleh membawa kode baru
+// (write-only, dari form ke API).
 
 public static class CctvCameraStatus
 {
@@ -18,13 +20,18 @@ public static class CctvRecordQuality
 }
 
 // Prompt 97: status sinkron kualitas ke MediaMTX -- hanya di memori API, tidak disimpan di DB.
+// Prompt 101: diperluas jadi status sinkron path penuh (kamera dikelola = IP + kode tersimpan).
 // Null = belum dicek / tidak diketahui.
 public static class CctvQualitySyncStatus
 {
     public const string Sesuai = "SESUAI";
-    public const string Menunggu = "MENUNGGU";             // MediaMTX tak terjangkau / PATCH gagal
+    public const string Menunggu = "MENUNGGU";             // MediaMTX tak terjangkau / PATCH / add gagal
     public const string TidakDidukung = "TIDAK_DIDUKUNG";  // source path bukan pola .../Streaming/Channels/<ch><01|02>
     public const string PathTidakAda = "PATH_TIDAK_ADA";   // path tidak ada di konfigurasi MediaMTX
+    // Prompt 101
+    public const string KodeBelumDiisi = "KODE_BELUM_DIISI"; // tidak dikelola DAN path tidak ada di MediaMTX
+    public const string KunciSalah = "KUNCI_SALAH";          // Cctv:CameraSecretKey kosong / salah -> tidak disentuh
+    public const string IpTidakValid = "IP_TIDAK_VALID";     // kode ada, tetapi IP tidak bisa dipakai membentuk source
 }
 
 public class CctvCameraDto
@@ -45,6 +52,11 @@ public class CctvCameraDto
 
     // Prompt 97: dari service sinkron kualitas (memori API), lihat CctvQualitySyncStatus.
     public string? QualitySyncStatus { get; set; }
+
+    // Prompt 101: kode verifikasi sudah tersimpan (isinya tidak pernah dikirim).
+    public bool HasRtspSecret { get; set; }
+    public int RtspPort { get; set; } = 554;
+    public int RtspChannel { get; set; } = 1;
 
     public bool IsMain => RecordQuality == CctvRecordQuality.Main;
 
@@ -76,6 +88,11 @@ public class CctvCameraListResponse
 {
     public bool MtxReachable { get; set; }
     public List<CctvCameraDto> Cameras { get; set; } = new();
+
+    // Prompt 101: hasil satu tick sinkron penuh -- jumlah kamera dikelola vs jumlah path-nya yang ada
+    // di konfigurasi MediaMTX. Null = belum ada tick penuh (atau MediaMTX tak terjangkau).
+    public int? ManagedCount { get; set; }
+    public int? ManagedInMtxCount { get; set; }
 }
 
 public class CctvCameraLinkDto
@@ -101,6 +118,10 @@ public class CctvCameraDetailDto
     public string? Note { get; set; }
     public string RecordQuality { get; set; } = CctvRecordQuality.Sub;
     public string? QualitySyncStatus { get; set; }   // Prompt 97, lihat CctvQualitySyncStatus
+    // Prompt 101: user & kode tidak pernah dikirim -- hanya penanda kode sudah tersimpan.
+    public int RtspPort { get; set; } = 554;
+    public int RtspChannel { get; set; } = 1;
+    public bool HasRtspSecret { get; set; }
     public List<CctvCameraLinkDto> Links { get; set; } = new();
 }
 
@@ -117,6 +138,51 @@ public class CctvCameraSaveRequest
     public string? Note { get; set; }
     // Prompt 97: SUB | MAIN. Null = tidak diubah (UPDATE) / SUB (CREATE).
     public string? RecordQuality { get; set; }
+
+    // Prompt 101: pembentuk source RTSP. Null = tidak diubah (UPDATE) / bawaan 554 & 1 (CREATE).
+    public int? RtspPort { get; set; }
+    public int? RtspChannel { get; set; }
+    // Hanya boleh dikirim user ber-module CCTV_KODE (API menolak 403). Kosong = tidak diubah.
+    // Write-only: tidak pernah dikembalikan API. Dienkripsi di API sebelum masuk DB.
+    public string? RtspUser { get; set; }
+    public string? RtspSecret { get; set; }
+
+    public bool HasCredential => !string.IsNullOrWhiteSpace(RtspUser) || !string.IsNullOrEmpty(RtspSecret);
+
+    // Jangan sampai kode ikut tercetak kalau objek ini tidak sengaja di-log.
+    public override string ToString() => $"CctvCameraSaveRequest {{ Name = {Name}, MtxPath = {MtxPath}, Kode = {(string.IsNullOrEmpty(RtspSecret) ? "-" : "***")} }}";
+}
+
+// Prompt 101: ringkasan "Impor kode dari server rekaman". TIDAK memuat user maupun kode.
+public class CctvImportResultDto
+{
+    public int Imported { get; set; }
+    public List<CctvImportSkipDto> Skipped { get; set; } = new();
+    public List<CctvImportIpChangeDto> IpChanges { get; set; } = new();
+}
+
+public class CctvImportSkipDto
+{
+    public string Name { get; set; } = string.Empty;
+    public string MtxPath { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;   // lihat CctvImportSkipReason
+}
+
+public static class CctvImportSkipReason
+{
+    public const string PathTidakAda = "Path tidak ada di server rekaman";
+    public const string PolaTidakDidukung = "Pola source tidak didukung";
+    public const string SudahPunyaKode = "Sudah punya kode";
+    public const string GagalDibaca = "Server rekaman menolak / gagal dibaca";
+    public const string GagalDisimpan = "Gagal disimpan ke database";
+}
+
+public class CctvImportIpChangeDto
+{
+    public string Name { get; set; } = string.Empty;
+    public string MtxPath { get; set; } = string.Empty;
+    public string? OldIp { get; set; }
+    public string NewIp { get; set; } = string.Empty;
 }
 
 public class CctvCameraLinksRequest
