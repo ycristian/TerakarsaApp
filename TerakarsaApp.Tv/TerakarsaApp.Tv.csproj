@@ -31,6 +31,10 @@
 		<SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
 
 		<AndroidPackageFormat Condition="'$(Configuration)' == 'Release'">apk</AndroidPackageFormat>
+
+		<!-- TV Android banyak yang 32-bit (armeabi-v7a). Bawaan .NET hanya arm64 + x64, sehingga
+		     pemasangan gagal INSTALL_FAILED_NO_MATCHING_ABIS. Sertakan arm 32-bit dan arm64. -->
+		<RuntimeIdentifiers>android-arm;android-arm64</RuntimeIdentifiers>
 	</PropertyGroup>
 
 	<ItemGroup>
