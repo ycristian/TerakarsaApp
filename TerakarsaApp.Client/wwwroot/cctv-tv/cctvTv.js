@@ -318,7 +318,8 @@
         hentikanLive();
         var per = perHalaman(s.layout);
         var cams = (s.cameras || []).map(function (c) {
-            return { cameraId: c.cameraId, name: c.name, online: !!c.online };
+            // Prompt 102: fisheye = pengaturan kamera 360 (null = kamera biasa)
+            return { cameraId: c.cameraId, name: c.name, online: !!c.online, fisheye: c.fisheye || null };
         });
         var pages = [];
         for (var i = 0; i < cams.length; i += per) pages.push(cams.slice(i, i + per));
@@ -616,7 +617,18 @@
         var hlsUrl = api + '/api/cctv/hls/' + path + '/index.m3u8';
         // WebRTC hanya di jaringan pabrik (media WebRTC langsung TV <-> server); dari luar langsung HLS.
         var whep = network === 'LAN' && !live.hlsOnly ? api + '/api/cctv/whep/' + path : null;
-        window.cctvPlayer.start(vid, hlsUrl, t.token, jembatan(v.gen), id, whep);
+        window.cctvPlayer.start(vid, hlsUrl, t.token, jembatan(v.gen), id, whep, fisheyeKamera(v, id));
+    }
+
+    // Prompt 102: kamera 360 -> diluruskan 5 arah di kotaknya (juga saat layar penuh di mode gabungan).
+    // Video gabungan ('m') sudah lurus dari server.
+    function fisheyeKamera(v, id) {
+        var camId = id === 'f' ? v.fullCam : id;
+        if (id === 'm' || camId == null) return null;
+        for (var i = 0; i < v.cams.length; i++) {
+            if (v.cams[i].cameraId === camId) return v.cams[i].fisheye || null;
+        }
+        return null;
     }
 
     // cctvPlayer.js melapor ke ".NET" lewat invokeMethodAsync('OnPlayerState', key, state);

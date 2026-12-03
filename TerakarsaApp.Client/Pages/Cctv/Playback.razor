@@ -532,7 +532,8 @@
             timeText = CctvWaktu.Jam(start);
 
             var url = CctvApi.PlaybackUrl(token.Path, token.Token, start, chunkDur);
-            await JS.InvokeVoidAsync("cctvPlayer.playClip", VideoId, url, selfRef, chunkSeq, 0, rate);
+            // Prompt 102: kamera 360 -> 5 arah lurus, klik potongan / seret / zoom (null = kamera biasa)
+            await JS.InvokeVoidAsync("cctvPlayer.playClip", VideoId, url, selfRef, chunkSeq, 0, rate, Cam.Fisheye);
         }
         finally
         {

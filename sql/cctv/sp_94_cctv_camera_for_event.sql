@@ -6,6 +6,7 @@
      result set 2: kamera hidup LAIN di area yang sama dengan kamera pertama
                    (dropdown "Kamera lain di area ini"). Kosong kalau kamera
                    pertama tanpa area / tidak ada kamera.
+   Prompt 102: LensType + FisheyeJson ikut (popup Lihat CCTV meluruskan kamera fisheye).
    Hanya MEMBACA. Idempotent: CREATE OR ALTER.
    ============================================================= */
 
@@ -46,7 +47,9 @@ BEGIN
         c.name       AS Name,
         c.area       AS Area,
         c.mtx_path   AS MtxPath,
-        x.matched_by AS MatchedBy
+        x.matched_by AS MatchedBy,
+        c.lens_type  AS LensType,      -- Prompt 102
+        c.fisheye_json AS FisheyeJson
     FROM @cams x
     JOIN cctv.cameras c ON c.camera_id = x.camera_id
     ORDER BY c.sort_order, c.name;
@@ -64,7 +67,9 @@ BEGIN
         c.name      AS Name,
         c.area      AS Area,
         c.mtx_path  AS MtxPath,
-        'AREA'      AS MatchedBy
+        'AREA'      AS MatchedBy,
+        c.lens_type AS LensType,       -- Prompt 102
+        c.fisheye_json AS FisheyeJson
     FROM cctv.cameras c
     WHERE c.deleted_at IS NULL
       AND @Area IS NOT NULL

@@ -14,7 +14,9 @@
    Kamera = satu path MediaMTX. Status dibaca API dari MediaMTX (tidak pernah dari
    browser langsung).
    Prompt 101: kamera ditambah/diubah/dihapus dari sini; API mendaftarkan path ke MediaMTX.
-   User & kode verifikasi hanya untuk module CCTV_KODE dan tidak pernah dikirim ke browser. *@
+   User & kode verifikasi hanya untuk module CCTV_KODE dan tidak pernah dikirim ke browser.
+   Prompt 103: kolom Lokasi rekaman; owner (CCTV_KODE) bisa pilih lokasi per kamera di form, atau centang
+   beberapa kamera -> "Pindahkan lokasi rekaman". Konfirmasi dulu (kamera putus beberapa detik). *@
 
 <PageTitle>CCTV · Kamera</PageTitle>
 
@@ -87,16 +89,63 @@
         </div>
     }
 
+    @* Prompt 103: pindahkan lokasi rekaman beberapa kamera sekaligus (owner). *@
+    @if (bolehKode && selected.Count > 0)
+    {
+        <div class="cc-bulk">
+            <span class="cc-strong">@selected.Count kamera dipilih</span>
+            <label class="cc-sub" for="k-bulk-lokasi" style="margin:0">Pindahkan lokasi rekaman ke</label>
+            <select id="k-bulk-lokasi" class="cc-sel" value="@bulkStorageId" @onchange="e => { bulkStorageId = int.TryParse(e.Value?.ToString(), out var v) ? v : 0; bulkConfirm = false; }">
+                <option value="0">Bawaan server</option>
+                @foreach (var o in storageOptions)
+                {
+                    <option value="@o.StorageId">@o.Name — @o.RootPath</option>
+                }
+            </select>
+            <button type="button" class="cc-btn cc-btn-p" disabled="@isMoving" @onclick="PindahBanyak">
+                @(isMoving ? "Memindahkan..." : bulkConfirm ? $"Ya, pindahkan {selected.Count} kamera" : "Pindahkan")
+            </button>
+            <button type="button" class="cc-btn cc-btn-link" disabled="@isMoving" @onclick="() => { selected.Clear(); bulkConfirm = false; bulkRetConfirm = false; }">Batal pilih</button>
+            @if (bulkConfirm)
+            {
+                <div class="cc-hint cc-c-warn" style="flex-basis:100%">Kamera yang lokasinya berubah putus beberapa detik lalu merekam di lokasi baru. Rekaman lama tetap bisa diputar dari Playback sampai masa simpannya habis.</div>
+            }
+
+            @* Tambahan A: masa simpan banyak kamera sekaligus. Kosong = bawaan server. *@
+            <div class="cc-row" style="flex-basis:100%;gap:10px">
+                <label class="cc-sub" for="k-bulk-simpan" style="margin:0">Atur masa simpan</label>
+                <input id="k-bulk-simpan" class="cc-inp cc-inp-num" type="number" min="@CctvRetention.MinDays" max="@CctvRetention.MaxDays"
+                       placeholder="bawaan" value="@(bulkRetention > 0 ? bulkRetention.ToString() : "")"
+                       @onchange="e => { bulkRetention = int.TryParse(e.Value?.ToString(), out var v) ? Math.Clamp(v, 0, CctvRetention.MaxDays) : 0; bulkRetConfirm = false; }" />
+                <span class="cc-sub" style="margin:0">hari (kosong = bawaan server, @CctvRetention.Text(defaultRetentionHours))</span>
+                <button type="button" class="cc-btn @(bulkRetConfirm ? "cc-btn-danger" : "")" disabled="@isMoving" @onclick="AturMasaSimpanBanyak">
+                    @(isMoving ? "Menyimpan..." : bulkRetConfirm ? $"Ya, atur {selected.Count} kamera" : "Atur masa simpan")
+                </button>
+                @if (bulkRetConfirm)
+                {
+                    <div class="cc-hint cc-c-offline" style="flex-basis:100%">@bulkRetWarning</div>
+                }
+            </div>
+        </div>
+    }
+
     <div class="cc-table-wrap">
         <table class="cc-table">
             <thead>
                 <tr>
+                    @if (bolehKode)
+                    {
+                        <th class="cc-col-check"><input type="checkbox" aria-label="Pilih semua kamera" checked="@(cameras.Count > 0 && selected.Count == cameras.Count)" @onchange="PilihSemua" /></th>
+                    }
                     <th>Nama kamera</th>
                     <th>Area</th>
                     <th>Station terkait</th>
                     <th>Path</th>
                     <th>IP</th>
                     <th>NVR</th>
+                    <th>Lokasi rekaman</th>
+                    <th>Masa simpan</th>
+                    <th>Rekaman</th>
                     <th>Status</th>
                     <th>Tampil</th>
                     <th><span class="visually-hidden">Aksi</span></th>
@@ -105,20 +154,29 @@
             <tbody>
                 @if (!loaded)
                 {
-                    <tr><td colspan="9" class="cc-muted">Memuat...</td></tr>
+                    <tr><td colspan="@KolomCount" class="cc-muted">Memuat...</td></tr>
                 }
                 else if (cameras.Count == 0)
                 {
-                    <tr><td colspan="9" class="cc-muted">Belum ada kamera. Klik "Ambil kamera baru dari server" atau "Tambah manual".</td></tr>
+                    <tr><td colspan="@KolomCount" class="cc-muted">Belum ada kamera. Klik "Ambil kamera baru dari server" atau "Tambah manual".</td></tr>
                 }
                 @foreach (var c in cameras)
                 {
                     <tr class="@(form is not null && form.CameraId == c.CameraId ? "is-sel" : "")">
+                        @if (bolehKode)
+                        {
+                            var cid = c.CameraId;
+                            <td class="cc-col-check"><input type="checkbox" aria-label="@($"Pilih {c.Name}")" checked="@selected.Contains(cid)" @onchange="e => Pilih(cid, e)" /></td>
+                        }
                         <td class="cc-strong">
                             @c.Name
                             @if (c.IsMain)
                             {
                                 <span class="cc-badge-hd" title="Kualitas rekaman Main (1080p)">HD</span>
+                            }
+                            @if (c.IsFisheye)
+                            {
+                                <span class="cc-badge-360" title="Kamera 360 (fisheye) -- tampil 5 arah lurus">360</span>
                             }
                             @if (c.QualitySyncStatus == CctvQualitySyncStatus.Menunggu)
                             {
@@ -139,6 +197,12 @@
                                 case CctvQualitySyncStatus.TidakDidukung:
                                     <div class="cc-sync-wait cc-c-warn">alamat di server rekaman tidak standar</div>
                                     break;
+                                case CctvQualitySyncStatus.LokasiTidakTerjangkau:
+                                    <div class="cc-sync-wait cc-c-warn">lokasi rekaman tidak terjangkau — belum dipindah</div>
+                                    break;
+                                case CctvQualitySyncStatus.PolaRekamanTidakDidukung:
+                                    <div class="cc-sync-wait cc-c-warn">pola folder rekaman bawaan tidak didukung</div>
+                                    break;
                                 default:
                                     @if (!c.HasRtspSecret)
                                     {
@@ -152,7 +216,31 @@
                         <td class="cc-nowrap">@c.MtxPath</td>
                         <td class="cc-nowrap">@(c.IpAddress ?? "—")</td>
                         <td>@(c.NvrChannel?.ToString() ?? "—")</td>
-                        <td class="cc-nowrap @StatusClass(c)">@StatusText(c)</td>
+                        <td class="cc-nowrap">@(c.StorageName ?? "Bawaan server")</td>
+                        <td class="cc-nowrap">@(c.RetentionDays is int rd ? $"{rd} hari" : $"Bawaan ({CctvRetention.Text(defaultRetentionHours)})")</td>
+                        <td title="@(c.Stats is null ? "" : $"Paling lama {c.Stats.OldestAt:dd/MM/yyyy HH:mm} · dihitung {c.Stats.ComputedAt:dd/MM HH:mm}")">
+                            @if (c.Stats is null)
+                            {
+                                <span class="cc-muted">belum dihitung</span>
+                            }
+                            else
+                            {
+                                <span class="cc-nowrap">@CctvStatsText.Span(c.Stats.StoredSpan) · @CctvStatsText.Bytes(c.Stats.TotalBytes)</span>
+                                <div class="cc-sync-wait">@CctvStatsText.MbPerDay(c.Stats.AvgBytesPerDay)@(c.Stats.IsStale ? " · data lama" : "")</div>
+                            }
+                        </td>
+                        <td>
+                            <span class="cc-nowrap @StatusClass(c)">@StatusText(c)</span>
+                            @* Prompt 105: codec aktual dari server rekaman + transcode *@
+                            @if (c.VideoCodec is not null || c.TranscodeH264)
+                            {
+                                <div class="cc-sync-wait">@CodecText(c)</div>
+                            }
+                            @if (c.IsH265 && !c.TranscodeH264)
+                            {
+                                <div class="cc-sync-wait cc-c-warn">@CctvTranscodeField.PeringatanH265</div>
+                            }
+                        </td>
                         <td>@(c.IsVisible ? "Ya" : "Tidak")</td>
                         <td style="padding:4px 14px">
                             <button type="button" class="cc-btn cc-btn-link" @onclick="() => Ubah(c.CameraId)">Ubah</button>
@@ -229,6 +317,19 @@
 
                 <CctvQualityField IdPrefix="k" @bind-Value="form.RecordQuality" SyncStatus="@form.QualitySyncStatus" />
 
+                <CctvTranscodeField IdPrefix="k" @bind-Value="form.TranscodeH264" VideoCodec="@form.VideoCodec" />
+
+                <CctvStorageField IdPrefix="k" @bind-Value="form.StorageId" SavedValue="form.SavedStorageId"
+                                  SavedName="@form.SavedStorageName" CanEdit="bolehKode" Options="storageOptions"
+                                  SyncStatus="@form.QualitySyncStatus" />
+
+                <CctvRetentionField IdPrefix="k" @bind-Value="form.RetentionDays" SavedValue="form.SavedRetentionDays"
+                                    DefaultHours="defaultRetentionHours" CanEdit="bolehKode" Stats="form.Stats" />
+
+                <CctvLensField IdPrefix="k" @bind-Value="form.LensType" CameraId="form.CameraId"
+                               SavedLensType="@form.SavedLensType" CameraName="@form.Name" Fisheye="form.Fisheye"
+                               FisheyeIsDefault="form.FisheyeIsDefault" OnFisheyeSaved="FisheyeTersimpan" />
+
                 <div class="cc-field">
                     <span class="cc-label">Station / line yang terlihat di kamera ini</span>
                     @if (form.ResourceIds.Count > 0)
@@ -284,7 +385,7 @@
 
                 <div class="cc-row">
                     <button type="button" class="cc-btn cc-btn-p" style="padding:0 18px" disabled="@isSaving" @onclick="Simpan">
-                        @(isSaving ? "Menyimpan..." : "Simpan")
+                        @(isSaving ? "Menyimpan..." : confirmStorage ? "Ya, simpan" : "Simpan")
                     </button>
                     <button type="button" class="cc-btn" style="padding:0 18px" disabled="@isSaving" @onclick="Batal">Batal</button>
                     <span class="cc-grow"></span>
@@ -320,6 +421,22 @@
         public string? Note { get; set; }
         public string RecordQuality { get; set; } = CctvRecordQuality.Sub;
         public string? QualitySyncStatus { get; set; }
+        // Prompt 102
+        public string LensType { get; set; } = CctvLensType.Normal;
+        public string? SavedLensType { get; set; }
+        public CctvFisheyeConfig? Fisheye { get; set; }
+        public bool FisheyeIsDefault { get; set; } = true;
+        // Prompt 103: 0 = bawaan server
+        public int StorageId { get; set; }
+        public int SavedStorageId { get; set; }
+        public string? SavedStorageName { get; set; }
+        // Tambahan A: 0 = bawaan server
+        public int RetentionDays { get; set; }
+        public int SavedRetentionDays { get; set; }
+        public CctvRecordingStatsDto? Stats { get; set; }
+        // Prompt 105
+        public bool TranscodeH264 { get; set; }
+        public string? VideoCodec { get; set; }
         public List<int> ResourceIds { get; set; } = new();
         public List<int> DivisionIds { get; set; } = new();
     }
@@ -335,6 +452,22 @@
     private bool bolehKode;
     private bool isImporting;
     private CctvImportResultDto? importResult;
+
+    // Prompt 103: lokasi rekaman
+    private List<CctvStorageOptionDto> storageOptions = new();
+    private readonly HashSet<int> selected = new();
+    private int bulkStorageId;
+    private bool bulkConfirm;
+    private bool isMoving;
+    private bool confirmStorage;
+
+    private int KolomCount => bolehKode ? 13 : 12;
+
+    // Tambahan A: masa simpan
+    private double? defaultRetentionHours;
+    private int bulkRetention;
+    private bool bulkRetConfirm;
+    private string? bulkRetWarning;
     private int? managedCount;
     private int? managedInMtx;
 
@@ -353,6 +486,7 @@
         bolehKode = state.User.HasClaim("module", "CCTV_KODE");
 
         var lookupTask = CctvApi.GetLookupAsync();
+        if (bolehKode) storageOptions = await CctvApi.GetStorageOptionsAsync();
         await Muat();
 
         var lookup = await lookupTask;
@@ -364,9 +498,11 @@
     {
         var resp = await CctvApi.GetCamerasAsync();
         cameras = resp.Cameras;
+        selected.IntersectWith(cameras.Select(c => c.CameraId));
         mtxReachable = resp.MtxReachable;
         managedCount = resp.ManagedCount;
         managedInMtx = resp.ManagedInMtxCount;
+        defaultRetentionHours = resp.DefaultRetentionHours;
         areaSuggestions = cameras.Select(c => c.Area).Where(a => !string.IsNullOrWhiteSpace(a))
             .Select(a => a!).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(a => a).ToList();
         loaded = true;
@@ -374,7 +510,6 @@
 
     private static string StatusText(CctvCameraDto c) => c.Status switch
     {
-        CctvCameraStatus.Online when c.IsH265 => "H265 — tidak tampil di browser",
         CctvCameraStatus.Online => "Online",
         CctvCameraStatus.Offline => "Offline",
         _ => "Tidak diketahui"
@@ -382,11 +517,18 @@
 
     private static string StatusClass(CctvCameraDto c) => c.Status switch
     {
-        CctvCameraStatus.Online when c.IsH265 => "cc-c-warn",
+        CctvCameraStatus.Online when c.IsH265 && c.LivePath is null => "cc-c-warn",
         CctvCameraStatus.Online => "cc-c-online",
         CctvCameraStatus.Offline => "cc-c-offline",
         _ => "cc-c-unknown"
     };
+
+    private static string CodecText(CctvCameraDto c)
+    {
+        var codec = CctvVideoCodec.Text(c.VideoCodec);
+        if (!c.TranscodeH264) return codec;
+        return c.LivePath is null ? $"{codec} · transcode belum siap" : $"{codec} → H.264 (transcode)";
+    }
 
     private string NamaResource(int id)
     {
@@ -410,6 +552,7 @@
     {
         formError = null;
         confirmDelete = false;
+        confirmStorage = false;
         form = new FormModel
         {
             SortOrder = cameras.Count == 0 ? 1 : cameras.Max(c => c.SortOrder) + 1
@@ -420,6 +563,7 @@
     {
         formError = null;
         confirmDelete = false;
+        confirmStorage = false;
         var d = await CctvApi.GetCameraAsync(cameraId);
         if (d is null)
         {
@@ -441,9 +585,30 @@
             Note = d.Note,
             RecordQuality = d.RecordQuality,
             QualitySyncStatus = d.QualitySyncStatus,
+            LensType = d.LensType,
+            SavedLensType = d.LensType,
+            Fisheye = d.Fisheye,
+            FisheyeIsDefault = d.FisheyeIsDefault,
+            StorageId = d.StorageId ?? 0,
+            SavedStorageId = d.StorageId ?? 0,
+            SavedStorageName = d.StorageName,
+            RetentionDays = d.RetentionDays ?? 0,
+            SavedRetentionDays = d.RetentionDays ?? 0,
+            Stats = d.Stats,
+            TranscodeH264 = d.TranscodeH264,
+            VideoCodec = d.VideoCodec,
             ResourceIds = d.Links.Where(l => l.ResourceId.HasValue).Select(l => l.ResourceId!.Value).ToList(),
             DivisionIds = d.Links.Where(l => l.DivisionId.HasValue).Select(l => l.DivisionId!.Value).ToList()
         };
+    }
+
+    // Prompt 102: arah 5 potongan tersimpan dari dialog Atur 5 arah (langsung ke DB).
+    private void FisheyeTersimpan(CctvFisheyeConfig cfg)
+    {
+        if (form is null) return;
+        form.Fisheye = cfg;
+        form.FisheyeIsDefault = CctvFisheye.IsDefault(cfg);
+        Toast("Arah 5 potongan tersimpan.");
     }
 
     private void Batal()
@@ -451,6 +616,7 @@
         form = null;
         formError = null;
         confirmDelete = false;
+        confirmStorage = false;
     }
 
     private async Task Simpan()
@@ -470,6 +636,24 @@
             return;
         }
 
+        // Prompt 103: pindah lokasi rekaman -> konfirmasi dulu (klik Simpan kedua kali).
+        // Tambahan A: memendekkan masa simpan juga wajib konfirmasi (rekaman lama terhapus permanen).
+        if (bolehKode && !confirmStorage)
+        {
+            var pesan = new List<string>();
+            if (form.StorageId != form.SavedStorageId)
+                pesan.Add("Lokasi rekaman berubah: kamera putus beberapa detik lalu merekam di lokasi baru. Rekaman lama tetap bisa diputar sampai masa simpannya habis.");
+            if (CctvRetentionField.IsShortening(form.RetentionDays, form.SavedRetentionDays, defaultRetentionHours))
+                pesan.Add($"Rekaman {form.MtxPath} yang lebih tua dari {CctvRetention.Text(CctvRetention.EffectiveHours(form.RetentionDays, defaultRetentionHours))} akan dihapus permanen.");
+            if (pesan.Count > 0)
+            {
+                confirmStorage = true;
+                formError = string.Join(" ", pesan) + " Klik \"Ya, simpan\" untuk lanjut.";
+                return;
+            }
+        }
+        confirmStorage = false;
+
         isSaving = true;
         try
         {
@@ -483,8 +667,12 @@
                 SortOrder = form.SortOrder,
                 IsVisible = form.IsVisible,
                 Note = form.Note,
-                RecordQuality = form.RecordQuality
+                RecordQuality = form.RecordQuality,
+                LensType = form.LensType,   // Prompt 102
+                TranscodeH264 = form.TranscodeH264   // Prompt 105
             };
+            if (bolehKode) req.StorageId = form.StorageId;   // Prompt 103: user lain tidak mengirim (API 403)
+            if (bolehKode) req.RetentionDays = form.RetentionDays;   // Tambahan A
             form.Source.ApplyTo(req);
 
             var (ok, err, id) = form.CameraId.HasValue
@@ -600,6 +788,91 @@
         finally
         {
             isImporting = false;
+        }
+    }
+
+    // ==================== Prompt 103: pindah lokasi banyak kamera ====================
+
+    private void Pilih(int cameraId, ChangeEventArgs e)
+    {
+        if (e.Value is true) selected.Add(cameraId);
+        else selected.Remove(cameraId);
+        bulkConfirm = false;
+    }
+
+    private void PilihSemua(ChangeEventArgs e)
+    {
+        selected.Clear();
+        if (e.Value is true) selected.UnionWith(cameras.Select(c => c.CameraId));
+        bulkConfirm = false;
+    }
+
+    private async Task PindahBanyak()
+    {
+        if (selected.Count == 0) return;
+        if (!bulkConfirm)
+        {
+            bulkConfirm = true;
+            return;
+        }
+
+        isMoving = true;
+        try
+        {
+            var (ok, err, changed) = await CctvApi.MoveCamerasStorageAsync(selected.ToList(), bulkStorageId);
+            if (!ok)
+            {
+                Toast(string.IsNullOrWhiteSpace(err) ? "Gagal memindahkan lokasi rekaman." : err);
+                return;
+            }
+
+            var tujuan = bulkStorageId == 0 ? "Bawaan server" : storageOptions.FirstOrDefault(o => o.StorageId == bulkStorageId)?.Name;
+            selected.Clear();
+            bulkConfirm = false;
+            await Muat();
+            Toast(changed == 0 ? "Tidak ada kamera yang berubah lokasi." : $"{changed} kamera dipindah ke {tujuan}.");
+        }
+        finally
+        {
+            isMoving = false;
+        }
+    }
+
+    // Tambahan A: masa simpan banyak kamera sekaligus. Ada kamera yang jadi lebih pendek -> konfirmasi dulu.
+    private async Task AturMasaSimpanBanyak()
+    {
+        if (selected.Count == 0) return;
+        if (!bulkRetConfirm)
+        {
+            var pendek = cameras.Where(c => selected.Contains(c.CameraId)
+                                            && CctvRetentionField.IsShortening(bulkRetention, c.RetentionDays ?? 0, defaultRetentionHours))
+                .Select(c => c.MtxPath).ToList();
+            var batas = CctvRetention.Text(CctvRetention.EffectiveHours(bulkRetention, defaultRetentionHours));
+            bulkRetWarning = pendek.Count == 0
+                ? $"Masa simpan {selected.Count} kamera jadi {(bulkRetention > 0 ? batas : $"bawaan server ({batas})")}."
+                : $"Rekaman {string.Join(", ", pendek.Take(8))}{(pendek.Count > 8 ? $" dan {pendek.Count - 8} kamera lain" : "")} yang lebih tua dari {batas} akan dihapus permanen.";
+            bulkRetConfirm = true;
+            return;
+        }
+
+        isMoving = true;
+        try
+        {
+            var (ok, err, changed) = await CctvApi.SetCamerasRetentionAsync(selected.ToList(), bulkRetention);
+            if (!ok)
+            {
+                Toast(string.IsNullOrWhiteSpace(err) ? "Gagal mengatur masa simpan." : err);
+                return;
+            }
+
+            selected.Clear();
+            bulkRetConfirm = false;
+            await Muat();
+            Toast(changed == 0 ? "Tidak ada kamera yang berubah masa simpannya." : $"Masa simpan {changed} kamera diperbarui.");
+        }
+        finally
+        {
+            isMoving = false;
         }
     }
 

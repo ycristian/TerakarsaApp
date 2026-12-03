@@ -183,3 +183,7 @@ html, body {
     transition: opacity .2s;
 }
 .tv-full-video.is-on { opacity: 1; }
+
+/* Prompt 102: kamera 360 (fisheye) -- canvas cctvFisheye.js tepat setelah <video>; ikut tersembunyi selama
+   video layar penuh (mode gabungan) belum tampil. */
+.tv-full-video:not(.is-on) + .cc-fe-canvas { opacity: 0; }

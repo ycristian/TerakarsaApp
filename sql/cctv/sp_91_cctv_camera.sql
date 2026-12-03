@@ -15,6 +15,25 @@
    rtsp_secret sudah terenkripsi oleh API (SP tidak pernah melihat kode asli).
    Jalankan sql/cctv/alter_101_cctv_camera_source.sql lebih dulu.
 
+   Prompt 102: kolom lens_type (NORMAL | FISHEYE) ikut di CREATE/UPDATE/List/Get; aksi baru
+   SET_FISHEYE menyimpan fisheye_json (NULL = bawaan). Isi JSON divalidasi API
+   (CctvFisheye.TryParse) -- SP memastikan JSON valid & kamera fisheye.
+   Jalankan sql/cctv/alter_102_cctv_fisheye.sql lebih dulu.
+
+   Prompt 103: kolom storage_id (lokasi rekaman; NULL = bawaan server). @StorageId di CREATE/UPDATE:
+   NULL = tidak diubah, 0 = bawaan server, >0 = lokasi. Aksi baru SET_STORAGE (pindah banyak kamera
+   sekaligus, @CameraIds JSON array). List/Get membawa StorageId + StorageName; SyncList membawa
+   StorageRoot + result set 3 (semua folder lokasi, termasuk yang sudah dihapus).
+   Prompt 103 Tambahan A: retention_days (masa simpan per kamera; NULL = bawaan server). @RetentionDays di
+   CREATE/UPDATE: NULL = tidak diubah, 0 = bawaan server, 1-365 = hari. Aksi baru SET_RETENTION (banyak
+   kamera). List/Get membawa RetentionDays + statistik rekaman (cctv.camera_recording_stats); SyncList
+   membawa RetentionDays + RetentionEverSet.
+   Jalankan sql/cctv/alter_103_cctv_storage.sql lebih dulu.
+
+   Prompt 105: transcode_h264 (live H.265 -> H.264). @TranscodeH264 di CREATE/UPDATE: NULL = tidak diubah
+   (CREATE: 0). List/Get/SyncList membawa TranscodeH264.
+   Jalankan sql/cctv/alter_105_cctv_transcode.sql lebih dulu.
+
    Hanya MEMBACA dbo.resources & dbo.divisions.
    Idempotent: CREATE OR ALTER.
    ============================================================= */
@@ -25,7 +44,7 @@ SET QUOTED_IDENTIFIER ON;
 GO
 
 CREATE OR ALTER PROCEDURE cctv.SIS_Camera_Manage
-    @Action      VARCHAR(20),          -- CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS | IMPORT_SOURCE
+    @Action      VARCHAR(20),          -- CREATE | UPDATE | DELETE | SYNC_ADD | SET_LINKS | IMPORT_SOURCE | SET_FISHEYE | SET_STORAGE | SET_RETENTION
     @CameraId    INT = NULL,
     @Name        NVARCHAR(100) = NULL,
     @Area        NVARCHAR(50) = NULL,
@@ -45,6 +64,14 @@ CREATE OR ALTER PROCEDURE cctv.SIS_Camera_Manage
     @RtspUser    NVARCHAR(64) = NULL,
     @RtspSecret  VARBINARY(512) = NULL, -- sudah terenkripsi oleh API
     @MtxExtraJson NVARCHAR(MAX) = NULL, -- IMPORT_SOURCE saja
+    -- Prompt 102
+    @LensType    VARCHAR(10) = NULL,    -- NORMAL | FISHEYE; NULL di UPDATE = tidak diubah
+    @FisheyeJson NVARCHAR(MAX) = NULL,  -- SET_FISHEYE saja; NULL = kembali ke bawaan
+    -- Prompt 103
+    @StorageId   INT = NULL,            -- NULL = tidak diubah, 0 = bawaan server, >0 = lokasi
+    @CameraIds   NVARCHAR(MAX) = NULL,  -- SET_STORAGE / SET_RETENTION: JSON array id kamera, mis. [3,7,9]
+    @RetentionDays INT = NULL,          -- Tambahan A: NULL = tidak diubah, 0 = bawaan server, 1-365 = hari
+    @TranscodeH264 BIT = NULL,          -- Prompt 105: NULL = tidak diubah (CREATE: 0)
     @UserId      INT = NULL
 AS
 BEGIN
@@ -59,6 +86,8 @@ BEGIN
     SET @RecordQuality = NULLIF(UPPER(LTRIM(RTRIM(ISNULL(@RecordQuality, '')))), '');
     SET @RtspUser  = NULLIF(LTRIM(RTRIM(ISNULL(@RtspUser, N''))), N'');
     SET @MtxExtraJson = NULLIF(LTRIM(RTRIM(ISNULL(@MtxExtraJson, N''))), N'');
+    SET @LensType  = NULLIF(UPPER(LTRIM(RTRIM(ISNULL(@LensType, '')))), '');
+    SET @FisheyeJson = NULLIF(LTRIM(RTRIM(ISNULL(@FisheyeJson, N''))), N'');
     IF DATALENGTH(@RtspSecret) = 0 SET @RtspSecret = NULL;
 
     IF @UserId IS NULL
@@ -87,6 +116,121 @@ BEGIN
         RETURN;
     END
 
+    -- ---------- Prompt 103: lokasi rekaman (CREATE / UPDATE / SET_STORAGE) ----------
+    IF @StorageId IS NOT NULL AND @StorageId < 0
+    BEGIN
+        RAISERROR('Lokasi rekaman tidak valid.', 16, 1);
+        RETURN;
+    END
+
+    IF @StorageId > 0 AND @Action IN ('CREATE', 'UPDATE', 'SET_STORAGE')
+       AND NOT EXISTS (SELECT 1 FROM cctv.storages WHERE storage_id = @StorageId AND deleted_at IS NULL)
+    BEGIN
+        RAISERROR('Lokasi rekaman tidak ditemukan atau sudah dihapus.', 16, 1);
+        RETURN;
+    END
+
+    -- ---------- Prompt 103: SET_STORAGE -- pindahkan banyak kamera sekaligus ----------
+    -- @StorageId 0 = bawaan server. Value = jumlah kamera yang lokasinya benar-benar berubah.
+    IF @Action = 'SET_STORAGE'
+    BEGIN
+        IF @StorageId IS NULL
+        BEGIN
+            RAISERROR('Pilih lokasi rekaman.', 16, 1);
+            RETURN;
+        END
+
+        IF @CameraIds IS NULL OR ISJSON(@CameraIds) <> 1
+           OR EXISTS (SELECT 1 FROM OPENJSON(@CameraIds) WHERE TRY_CAST(value AS INT) IS NULL)
+        BEGIN
+            RAISERROR('Daftar kamera tidak valid.', 16, 1);
+            RETURN;
+        END
+
+        DECLARE @ids TABLE (id INT PRIMARY KEY);
+        INSERT INTO @ids (id)
+        SELECT DISTINCT TRY_CAST(value AS INT) FROM OPENJSON(@CameraIds);
+
+        IF NOT EXISTS (SELECT 1 FROM @ids)
+        BEGIN
+            RAISERROR('Pilih minimal satu kamera.', 16, 1);
+            RETURN;
+        END
+
+        IF EXISTS (SELECT 1 FROM @ids x
+                   WHERE NOT EXISTS (SELECT 1 FROM cctv.cameras c WHERE c.camera_id = x.id AND c.deleted_at IS NULL))
+        BEGIN
+            RAISERROR('Ada kamera yang tidak ditemukan atau sudah dihapus.', 16, 1);
+            RETURN;
+        END
+
+        UPDATE c
+        SET storage_id = NULLIF(@StorageId, 0),
+            updated_at = SYSDATETIME(),
+            updated_by = @UserId
+        FROM cctv.cameras c
+        JOIN @ids x ON x.id = c.camera_id
+        WHERE ISNULL(c.storage_id, 0) <> @StorageId;
+
+        SELECT @@ROWCOUNT AS Value;
+        RETURN;
+    END
+
+    -- ---------- Tambahan A: masa simpan (CREATE / UPDATE / SET_RETENTION) ----------
+    IF @RetentionDays IS NOT NULL AND (@RetentionDays < 0 OR @RetentionDays > 365)
+    BEGIN
+        RAISERROR('Masa simpan harus 1 sampai 365 hari (kosong = bawaan server).', 16, 1);
+        RETURN;
+    END
+
+    -- SET_RETENTION: banyak kamera sekaligus. @RetentionDays 0 = bawaan server.
+    -- Value = jumlah kamera yang masa simpannya benar-benar berubah.
+    IF @Action = 'SET_RETENTION'
+    BEGIN
+        IF @RetentionDays IS NULL
+        BEGIN
+            RAISERROR('Isi masa simpan (hari) atau pilih bawaan server.', 16, 1);
+            RETURN;
+        END
+
+        IF @CameraIds IS NULL OR ISJSON(@CameraIds) <> 1
+           OR EXISTS (SELECT 1 FROM OPENJSON(@CameraIds) WHERE TRY_CAST(value AS INT) IS NULL)
+        BEGIN
+            RAISERROR('Daftar kamera tidak valid.', 16, 1);
+            RETURN;
+        END
+
+        DECLARE @rids TABLE (id INT PRIMARY KEY);
+        INSERT INTO @rids (id)
+        SELECT DISTINCT TRY_CAST(value AS INT) FROM OPENJSON(@CameraIds);
+
+        IF NOT EXISTS (SELECT 1 FROM @rids)
+        BEGIN
+            RAISERROR('Pilih minimal satu kamera.', 16, 1);
+            RETURN;
+        END
+
+        IF EXISTS (SELECT 1 FROM @rids x
+                   WHERE NOT EXISTS (SELECT 1 FROM cctv.cameras c WHERE c.camera_id = x.id AND c.deleted_at IS NULL))
+        BEGIN
+            RAISERROR('Ada kamera yang tidak ditemukan atau sudah dihapus.', 16, 1);
+            RETURN;
+        END
+
+        UPDATE c
+        SET retention_days       = NULLIF(@RetentionDays, 0),
+            retention_updated_at = SYSDATETIME(),
+            retention_updated_by = @UserId,
+            updated_at           = SYSDATETIME(),
+            updated_by           = @UserId
+        FROM cctv.cameras c
+        JOIN @rids x ON x.id = c.camera_id
+        WHERE ISNULL(c.retention_days, 0) <> @RetentionDays;
+
+        SELECT @@ROWCOUNT AS Value;
+        RETURN;
+    END
+
     -- ---------- validasi bersama CREATE / UPDATE ----------
     IF @Action IN ('CREATE', 'UPDATE')
     BEGIN
@@ -105,6 +249,12 @@ BEGIN
         IF @RecordQuality IS NOT NULL AND @RecordQuality NOT IN ('SUB', 'MAIN')
         BEGIN
             RAISERROR('Kualitas rekaman harus Sub atau Main.', 16, 1);
+            RETURN;
+        END
+
+        IF @LensType IS NOT NULL AND @LensType NOT IN ('NORMAL', 'FISHEYE')
+        BEGIN
+            RAISERROR('Jenis lensa harus Biasa atau Fisheye 360.', 16, 1);
             RETURN;
         END
     END
@@ -165,14 +315,21 @@ BEGIN
                                   sort_order, is_visible, note, record_quality,
                                   record_quality_updated_at, record_quality_updated_by,
                                   rtsp_port, rtsp_channel, rtsp_user, rtsp_secret,
-                                  rtsp_secret_updated_at, rtsp_secret_updated_by, created_by)
+                                  rtsp_secret_updated_at, rtsp_secret_updated_by, lens_type, storage_id,
+                                  retention_days, retention_updated_at, retention_updated_by,
+                                  transcode_h264, created_by)
         VALUES (@Name, @Area, @MtxPath, @IpAddress, @SerialNo, @NvrChannel,
                 ISNULL(@SortOrder, 0), ISNULL(@IsVisible, 1), @Note, ISNULL(@RecordQuality, 'SUB'),
                 CASE WHEN @RecordQuality = 'MAIN' THEN SYSDATETIME() END,
                 CASE WHEN @RecordQuality = 'MAIN' THEN @UserId END,
                 ISNULL(@RtspPort, 554), ISNULL(@RtspChannel, 1), @RtspUser, @RtspSecret,
                 CASE WHEN @RtspSecret IS NOT NULL THEN SYSDATETIME() END,
-                CASE WHEN @RtspSecret IS NOT NULL THEN @UserId END, @UserId);
+                CASE WHEN @RtspSecret IS NOT NULL THEN @UserId END,
+                ISNULL(@LensType, 'NORMAL'), NULLIF(@StorageId, 0),
+                NULLIF(@RetentionDays, 0),
+                CASE WHEN ISNULL(@RetentionDays, 0) > 0 THEN SYSDATETIME() END,
+                CASE WHEN ISNULL(@RetentionDays, 0) > 0 THEN @UserId END,
+                ISNULL(@TranscodeH264, 0), @UserId);
 
         SELECT CAST(SCOPE_IDENTITY() AS INT) AS Value;
         RETURN;
@@ -210,8 +367,47 @@ BEGIN
             rtsp_secret  = ISNULL(@RtspSecret, rtsp_secret),
             rtsp_secret_updated_at = CASE WHEN @RtspSecret IS NOT NULL THEN SYSDATETIME() ELSE rtsp_secret_updated_at END,
             rtsp_secret_updated_by = CASE WHEN @RtspSecret IS NOT NULL THEN @UserId ELSE rtsp_secret_updated_by END,
+            -- Prompt 102: NULL = tidak diubah. fisheye_json dibiarkan saat jadi NORMAL (kembali ke
+            -- FISHEYE = arah lama kembali).
+            lens_type   = ISNULL(@LensType, lens_type),
+            -- Prompt 103: NULL = tidak diubah, 0 = bawaan server.
+            storage_id  = CASE WHEN @StorageId IS NULL THEN storage_id ELSE NULLIF(@StorageId, 0) END,
+            -- Tambahan A: NULL = tidak diubah, 0 = bawaan server. Jejak hanya kalau nilainya berubah.
+            retention_days = CASE WHEN @RetentionDays IS NULL THEN retention_days ELSE NULLIF(@RetentionDays, 0) END,
+            retention_updated_at = CASE WHEN @RetentionDays IS NOT NULL AND ISNULL(retention_days, 0) <> @RetentionDays
+                                        THEN SYSDATETIME() ELSE retention_updated_at END,
+            retention_updated_by = CASE WHEN @RetentionDays IS NOT NULL AND ISNULL(retention_days, 0) <> @RetentionDays
+                                        THEN @UserId ELSE retention_updated_by END,
+            -- Prompt 105: NULL = tidak diubah (mis. seret urutan di Live).
+            transcode_h264 = ISNULL(@TranscodeH264, transcode_h264),
             updated_at  = SYSDATETIME(),
             updated_by  = @UserId
+        WHERE camera_id = @CameraId;
+
+        SELECT @CameraId AS Value;
+        RETURN;
+    END
+
+    -- ---------- Prompt 102: SET_FISHEYE -- simpan "Atur 5 arah" (NULL = kembali ke bawaan) ----------
+    -- Isi (5 arah, rentang angka) divalidasi API; di sini hanya JSON valid & kamera fisheye.
+    IF @Action = 'SET_FISHEYE'
+    BEGIN
+        IF @FisheyeJson IS NOT NULL AND ISJSON(@FisheyeJson) = 0
+        BEGIN
+            RAISERROR('Pengaturan fisheye bukan JSON yang valid.', 16, 1);
+            RETURN;
+        END
+
+        IF NOT EXISTS (SELECT 1 FROM cctv.cameras WHERE camera_id = @CameraId AND lens_type = 'FISHEYE')
+        BEGIN
+            RAISERROR('Kamera ini bukan Fisheye 360. Simpan jenis lensa Fisheye dulu.', 16, 1);
+            RETURN;
+        END
+
+        UPDATE cctv.cameras
+        SET fisheye_json = @FisheyeJson,
+            updated_at   = SYSDATETIME(),
+            updated_by   = @UserId
         WHERE camera_id = @CameraId;
 
         SELECT @CameraId AS Value;
@@ -372,6 +568,19 @@ BEGIN
         c.rtsp_port   AS RtspPort,
         c.rtsp_channel AS RtspChannel,
         CAST(CASE WHEN c.rtsp_secret IS NULL THEN 0 ELSE 1 END AS BIT) AS HasRtspSecret,   -- Prompt 101
+        c.lens_type   AS LensType,       -- Prompt 102
+        c.fisheye_json AS FisheyeJson,
+        c.storage_id  AS StorageId,      -- Prompt 103 (NULL = bawaan server)
+        s.name        AS StorageName,
+        c.retention_days AS RetentionDays,   -- Tambahan A (NULL = bawaan server)
+        c.transcode_h264 AS TranscodeH264,   -- Prompt 105
+        st.total_bytes AS StatsTotalBytes,   -- Tambahan A: statistik rekaman (NULL = belum dihitung)
+        st.file_count  AS StatsFileCount,
+        st.archive_bytes AS StatsArchiveBytes,
+        st.oldest_at   AS StatsOldestAt,
+        st.newest_at   AS StatsNewestAt,
+        st.computed_at AS StatsComputedAt,
+        st.is_stale    AS StatsStale,
         (SELECT STRING_AGG(CAST(r.resource_name AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY r.resource_name)
          FROM cctv.camera_links l
          JOIN dbo.resources r ON r.resource_id = l.resource_id
@@ -381,6 +590,8 @@ BEGIN
          JOIN dbo.divisions d ON d.division_id = l.division_id
          WHERE l.camera_id = c.camera_id AND l.deleted_at IS NULL) AS DivisionNames
     FROM cctv.cameras c
+    LEFT JOIN cctv.storages s ON s.storage_id = c.storage_id
+    LEFT JOIN cctv.camera_recording_stats st ON st.camera_id = c.camera_id AND st.deleted_at IS NULL
     WHERE c.deleted_at IS NULL
       AND (@OnlyVisible = 0 OR c.is_visible = 1)
       AND (@Area IS NULL OR c.area = @Area)
@@ -409,8 +620,23 @@ BEGIN
         c.record_quality AS RecordQuality,
         c.rtsp_port   AS RtspPort,
         c.rtsp_channel AS RtspChannel,
-        CAST(CASE WHEN c.rtsp_secret IS NULL THEN 0 ELSE 1 END AS BIT) AS HasRtspSecret    -- Prompt 101
+        CAST(CASE WHEN c.rtsp_secret IS NULL THEN 0 ELSE 1 END AS BIT) AS HasRtspSecret,   -- Prompt 101
+        c.lens_type   AS LensType,       -- Prompt 102
+        c.fisheye_json AS FisheyeJson,
+        c.storage_id  AS StorageId,      -- Prompt 103 (NULL = bawaan server)
+        s.name        AS StorageName,
+        c.retention_days AS RetentionDays,   -- Tambahan A
+        c.transcode_h264 AS TranscodeH264,   -- Prompt 105
+        st.total_bytes AS StatsTotalBytes,
+        st.file_count  AS StatsFileCount,
+        st.archive_bytes AS StatsArchiveBytes,
+        st.oldest_at   AS StatsOldestAt,
+        st.newest_at   AS StatsNewestAt,
+        st.computed_at AS StatsComputedAt,
+        st.is_stale    AS StatsStale
     FROM cctv.cameras c
+    LEFT JOIN cctv.storages s ON s.storage_id = c.storage_id
+    LEFT JOIN cctv.camera_recording_stats st ON st.camera_id = c.camera_id AND st.deleted_at IS NULL
     WHERE c.camera_id = @CameraId AND c.deleted_at IS NULL;
 
     -- result set 2: tautan hidup
@@ -459,6 +685,9 @@ GO
 --   result set 1: semua kamera hidup + pembentuk source
 --   result set 2: path kamera yang SUDAH DIHAPUS, PERNAH DIKELOLA (punya rtsp_secret), dan tidak
 --                 dipakai kamera hidup lain -> kandidat DELETE path di MediaMTX
+--   result set 3 (Prompt 103): folder induk SEMUA lokasi, termasuk yang sudah dihapus. Kamera "bawaan
+--                 server" yang recordPath-nya masih di salah satu folder ini = pernah dipindah Terakarsa
+--                 -> dikembalikan ke recordPath bawaan. Kamera lain (bawaan) tidak pernah disentuh.
 CREATE OR ALTER PROCEDURE cctv.SIS_Camera_SyncList
 AS
 BEGIN
@@ -474,8 +703,14 @@ BEGIN
         c.rtsp_channel   AS RtspChannel,
         c.rtsp_secret    AS RtspSecret,
         c.mtx_extra_json AS MtxExtraJson,
-        c.record_quality AS RecordQuality
+        c.record_quality AS RecordQuality,
+        c.storage_id     AS StorageId,      -- Prompt 103
+        s.root_path      AS StorageRoot,
+        c.retention_days AS RetentionDays,  -- Tambahan A
+        CAST(CASE WHEN c.retention_updated_at IS NULL THEN 0 ELSE 1 END AS BIT) AS RetentionEverSet,
+        c.transcode_h264 AS TranscodeH264   -- Prompt 105
     FROM cctv.cameras c
+    LEFT JOIN cctv.storages s ON s.storage_id = c.storage_id AND s.deleted_at IS NULL
     WHERE c.deleted_at IS NULL
     ORDER BY c.sort_order, c.name;
 
@@ -485,5 +720,11 @@ BEGIN
       AND d.rtsp_secret IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM cctv.cameras l
                       WHERE l.deleted_at IS NULL AND l.mtx_path = d.mtx_path);
+
+    SELECT s.storage_id AS StorageId,
+           s.root_path  AS RootPath,
+           CAST(CASE WHEN s.deleted_at IS NULL THEN 0 ELSE 1 END AS BIT) AS IsDeleted
+    FROM cctv.storages s
+    ORDER BY s.storage_id;
 END
 GO

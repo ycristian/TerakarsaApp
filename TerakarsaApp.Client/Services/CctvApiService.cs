@@ -54,6 +54,10 @@ public class CctvApiService
     public Task<(bool Success, string Error, int Id)> SetLinksAsync(int id, CctvCameraLinksRequest request) =>
         Kirim(_http.PutAsJsonAsync($"api/cctv/cameras/{id}/links", request));
 
+    // Prompt 102: simpan "Atur 5 arah". fisheyeJson null = kembalikan ke bawaan.
+    public Task<(bool Success, string Error, int Id)> SetFisheyeAsync(int id, string? fisheyeJson) =>
+        Kirim(_http.PutAsJsonAsync($"api/cctv/cameras/{id}/fisheye", new CctvFisheyeSaveRequest { FisheyeJson = fisheyeJson }));
+
     // Prompt 101: impor user/kode/IP dari server rekaman (module CCTV_KODE). Ringkasan tanpa user/kode.
     public async Task<(bool Success, string Error, CctvImportResultDto? Result)> ImportSourceAsync()
     {
@@ -214,6 +218,95 @@ public class CctvApiService
 
     public Task<(bool Success, string Error, int Id)> DeleteNoteAsync(int id) =>
         Kirim(_http.DeleteAsync($"api/cctv/notes/{id}"));
+
+    // ==================== lokasi rekaman (Prompt 103, module CCTV_KODE) ====================
+
+    // null = gagal / tanpa hak.
+    public async Task<CctvStorageOverviewResponse?> GetStorageOverviewAsync()
+    {
+        try
+        {
+            var response = await _http.GetAsync("api/cctv/storages");
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadFromJsonAsync<CctvStorageOverviewResponse>();
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<List<CctvStorageOptionDto>> GetStorageOptionsAsync()
+    {
+        try
+        {
+            var response = await _http.GetAsync("api/cctv/storages/options");
+            if (!response.IsSuccessStatusCode) return new();
+            return await response.Content.ReadFromJsonAsync<List<CctvStorageOptionDto>>() ?? new();
+        }
+        catch (HttpRequestException)
+        {
+            return new();
+        }
+    }
+
+    // Banner CCTV Live (module CCTV). Gagal = tanpa banner.
+    public async Task<List<CctvStorageAlertDto>> GetStorageAlertsAsync()
+    {
+        try
+        {
+            var response = await _http.GetAsync("api/cctv/storages/alerts");
+            if (!response.IsSuccessStatusCode) return new();
+            return await response.Content.ReadFromJsonAsync<List<CctvStorageAlertDto>>() ?? new();
+        }
+        catch (HttpRequestException)
+        {
+            return new();
+        }
+    }
+
+    public Task<(bool Success, string Error, int Id)> AddStorageAsync(CctvStorageSaveRequest request) =>
+        Kirim(_http.PostAsJsonAsync("api/cctv/storages", request));
+
+    public Task<(bool Success, string Error, int Id)> UpdateStorageAsync(int id, CctvStorageSaveRequest request) =>
+        Kirim(_http.PutAsJsonAsync($"api/cctv/storages/{id}", request));
+
+    public Task<(bool Success, string Error, int Id)> DeleteStorageAsync(int id) =>
+        Kirim(_http.DeleteAsync($"api/cctv/storages/{id}"));
+
+    // Pindahkan lokasi rekaman banyak kamera sekaligus. storageId 0 = bawaan server.
+    public async Task<(bool Success, string Error, int Changed)> MoveCamerasStorageAsync(List<int> cameraIds, int storageId)
+    {
+        try
+        {
+            var response = await _http.PutAsJsonAsync("api/cctv/cameras/storage",
+                new CctvCameraStorageMoveRequest { CameraIds = cameraIds, StorageId = storageId });
+            if (!response.IsSuccessStatusCode) return (false, await PesanGagal(response), 0);
+            var hasil = await response.Content.ReadFromJsonAsync<CctvCameraStorageMoveResultDto>();
+            return (true, string.Empty, hasil?.Changed ?? 0);
+        }
+        catch (HttpRequestException ex)
+        {
+            return (false, ex.Message, 0);
+        }
+    }
+
+    // Prompt 103 Tambahan A: atur masa simpan banyak kamera sekaligus. retentionDays 0 = bawaan server.
+    public async Task<(bool Success, string Error, int Changed)> SetCamerasRetentionAsync(List<int> cameraIds, int retentionDays)
+    {
+        try
+        {
+            var response = await _http.PutAsJsonAsync("api/cctv/cameras/retention",
+                new CctvCameraRetentionRequest { CameraIds = cameraIds, RetentionDays = retentionDays });
+            if (!response.IsSuccessStatusCode) return (false, await PesanGagal(response), 0);
+            var hasil = await response.Content.ReadFromJsonAsync<CctvCameraStorageMoveResultDto>();
+            return (true, string.Empty, hasil?.Changed ?? 0);
+        }
+        catch (HttpRequestException ex)
+        {
+            return (false, ex.Message, 0);
+        }
+    }
 
     // ==================== TV CCTV (Prompt 98) ====================
 

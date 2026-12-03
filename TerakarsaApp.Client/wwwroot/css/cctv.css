@@ -250,6 +250,30 @@ textarea.cc-inp { padding: 10px 12px; min-height: 64px; }
 /* Playback: pojok kanan atas sudah dipakai label REKAMAN */
 #cc-pb-box .cc-zoom-ui { top: auto; bottom: 12px; }
 
+/* Prompt 102: kamera 360 (fisheye) diluruskan 5 arah -- canvas WebGL dari cctvFisheye.js menutupi <video>.
+   Zoom kotak tidak dipakai di kotak fisheye. */
+.cc-video.cc-fe-on .cc-zoom-ui, .cc-video.cc-fe-on .cc-zoom-sel { display: none; }
+.cc-video.cc-fe-on.is-zoomable { cursor: default; }
+.cc-video.cc-fe-interactive .cc-fe-canvas { cursor: grab; }
+.cc-video.cc-fe-interactive .cc-fe-canvas:active { cursor: grabbing; }
+.cc-fe-ui { position: absolute; top: 12px; right: 12px; z-index: 5; display: flex; align-items: center; gap: 8px; cursor: default; max-width: calc(100% - 24px); }
+.cc-fe-info { background: rgba(0, 0, 0, .65); color: #FFFFFF; font-size: 13px; padding: 4px 10px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cc-fe-btn {
+    min-height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #2F3945;
+    background: #161D26; color: #E6EDF3; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.cc-fe-btn:hover { background: #202935; }
+/* Playback / popup: pojok kanan atas dipakai label REKAMAN / jam */
+#cc-pb-box .cc-fe-ui, .cc-panel .cc-fe-ui { top: auto; bottom: 12px; }
+.cc-panel .cc-fe-info { display: none; }
+@media (max-width: 600px) { .cc-fe-info { display: none; } }
+/* badge kamera 360 (kartu Live, baris Master Kamera) */
+.cc-badge-360 { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; line-height: 16px; letter-spacing: .04em; vertical-align: middle; color: #FFFFFF; background: #6B3FA0; }
+/* Atur 5 arah: pratinjau live (dialog di atas form / popup Ubah kamera) */
+.cc-modal-back.cc-fe-setup { z-index: 1995; }
+.cc-fe-setup .cc-modal { max-width: 1000px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.cc-fe-setup .cc-video { aspect-ratio: 16 / 9; border-radius: 8px; }
+
 /* Live: ganti kamera saat satu kamera layar penuh (cctvPlayer.js: navSync), bawah tengah */
 .cc-fsnav {
     position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5;
@@ -454,3 +478,12 @@ button.cc-ico-link:disabled { opacity: .4; cursor: default; }
 }
 .cc-tv-cam input { width: 18px; height: 18px; flex: 0 0 auto; }
 .cc-tv-cam span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Prompt 103: lokasi rekaman -- batang sisa ruang, kolom centang & bar "Pindahkan lokasi rekaman" */
+.cc-space-bar { height: 8px; border-radius: 4px; background: var(--cc-head); border: 1px solid var(--cc-border); overflow: hidden; margin-bottom: 4px; }
+.cc-space-fill { height: 100%; background: var(--cc-primary); }
+.cc-space-fill.is-low { background: var(--cc-offline); }
+.cc-table td.cc-col-check, .cc-table th.cc-col-check { width: 44px; padding-right: 0; }
+.cc-col-check input { width: 18px; height: 18px; }
+.cc-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--cc-primary); background: var(--cc-primary-soft); border-radius: 10px; }
+.cc-bulk .cc-sel { width: auto; min-width: 200px; }

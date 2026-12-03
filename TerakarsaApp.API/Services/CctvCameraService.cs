@@ -15,13 +15,16 @@ public class CctvCameraService
     private readonly CctvMediaMtxClient _mtx;
     private readonly CctvQualitySync _qualitySync;
     private readonly CctvSecretProtector _protector;
+    private readonly CctvStorageService _storage;   // Prompt 103: pencatat arsip rekaman lama
 
-    public CctvCameraService(AppDbContext db, CctvMediaMtxClient mtx, CctvQualitySync qualitySync, CctvSecretProtector protector)
+    public CctvCameraService(AppDbContext db, CctvMediaMtxClient mtx, CctvQualitySync qualitySync, CctvSecretProtector protector,
+        CctvStorageService storage)
     {
         _db = db;
         _mtx = mtx;
         _qualitySync = qualitySync;
         _protector = protector;
+        _storage = storage;
     }
 
     // Baris mentah SP (tanpa Status/Codec -- kolom itu tidak ada di result set).
@@ -41,6 +44,19 @@ public class CctvCameraService
         public int RtspPort { get; set; } = CctvRtspSource.DefaultPort;      // Prompt 101
         public int RtspChannel { get; set; } = CctvRtspSource.DefaultChannel;
         public bool HasRtspSecret { get; set; }
+        public string LensType { get; set; } = CctvLensType.Normal;   // Prompt 102
+        public string? FisheyeJson { get; set; }
+        public int? StorageId { get; set; }          // Prompt 103
+        public string? StorageName { get; set; }
+        public int? RetentionDays { get; set; }      // Tambahan A
+        public bool TranscodeH264 { get; set; }      // Prompt 105
+        public long? StatsTotalBytes { get; set; }
+        public int? StatsFileCount { get; set; }
+        public long? StatsArchiveBytes { get; set; }
+        public DateTime? StatsOldestAt { get; set; }
+        public DateTime? StatsNewestAt { get; set; }
+        public DateTime? StatsComputedAt { get; set; }
+        public bool? StatsStale { get; set; }
         public string? ResourceNames { get; set; }
         public string? DivisionNames { get; set; }
     }
@@ -57,7 +73,8 @@ public class CctvCameraService
             .ToListAsync(ct);
 
         var mtxTask = _mtx.GetPathsAsync(ct);
-        await Task.WhenAll(rowsTask, mtxTask);
+        var defTask = DefaultRetentionHoursAsync(ct);   // Tambahan A
+        await Task.WhenAll(rowsTask, mtxTask, defTask);
 
         var mtx = mtxTask.Result;
         var paths = mtx.Paths
@@ -84,13 +101,32 @@ public class CctvCameraService
                 RecordQuality = r.RecordQuality,
                 QualitySyncStatus = _qualitySync.GetStatus(r.MtxPath),
                 HasRtspSecret = r.HasRtspSecret,
+                LensType = r.LensType,
+                Fisheye = CctvFisheye.Effective(r.LensType, r.FisheyeJson),
+                StorageId = r.StorageId,
+                StorageName = r.StorageName,
+                RetentionDays = r.RetentionDays,     // Tambahan A
+                TranscodeH264 = r.TranscodeH264,     // Prompt 105
+                Stats = r.StatsComputedAt is DateTime at
+                    ? new CctvRecordingStatsDto
+                    {
+                        TotalBytes = r.StatsTotalBytes ?? 0,
+                        FileCount = r.StatsFileCount ?? 0,
+                        ArchiveBytes = r.StatsArchiveBytes ?? 0,
+                        OldestAt = r.StatsOldestAt,
+                        NewestAt = r.StatsNewestAt,
+                        ComputedAt = at,
+                        IsStale = r.StatsStale == true
+                    }
+                    : null,
                 RtspPort = r.RtspPort,
                 RtspChannel = r.RtspChannel,
                 Status =!mtx.Reachable ? CctvCameraStatus.Unknown
                     : p is { Ready: true } ? CctvCameraStatus.Online
                     : CctvCameraStatus.Offline,
                 VideoCodec = p?.VideoCodec,
-                LivePath = paths.TryGetValue(LiveAlias(r.MtxPath), out var alias) && alias.Ready ? alias.Name : null
+                // Prompt 105: transcode dimatikan -> langsung kembali ke path asli.
+                LivePath = r.TranscodeH264 && paths.TryGetValue(LiveAlias(r.MtxPath), out var alias) && alias.Ready ? alias.Name : null
             };
         }).ToList();
 
@@ -100,7 +136,8 @@ public class CctvCameraService
             MtxReachable = mtx.Reachable,
             Cameras = cameras,
             ManagedCount = managed,
-            ManagedInMtxCount = inMtx
+            ManagedInMtxCount = inMtx,
+            DefaultRetentionHours = defTask.Result
         };
     }
 
@@ -138,9 +175,34 @@ public class CctvCameraService
                 RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub,
                 RtspPort = reader.GetInt32(reader.GetOrdinal("RtspPort")),
                 RtspChannel = reader.GetInt32(reader.GetOrdinal("RtspChannel")),
-                HasRtspSecret = reader.GetBoolean(reader.GetOrdinal("HasRtspSecret"))
+                HasRtspSecret = reader.GetBoolean(reader.GetOrdinal("HasRtspSecret")),
+                LensType = Str(reader, "LensType") ?? CctvLensType.Normal
             };
+            // Prompt 102: pengaturan yang berlaku (bawaan kalau kosong). Untuk "Atur 5 arah" pengaturan
+            // fisheye tetap dikirim walau lensa NORMAL -- form bisa mengganti lensa sebelum menyimpan.
+            var fisheyeJson = Str(reader, "FisheyeJson");
+            hasil.FisheyeIsDefault = string.IsNullOrWhiteSpace(fisheyeJson);
+            hasil.Fisheye = CctvFisheye.Effective(CctvLensType.Fisheye, fisheyeJson);
             hasil.QualitySyncStatus = _qualitySync.GetStatus(hasil.MtxPath);
+            hasil.StorageId = Int(reader, "StorageId");          // Prompt 103
+            hasil.StorageName = Str(reader, "StorageName");
+            hasil.RetentionDays = Int(reader, "RetentionDays");      // Tambahan A
+            hasil.TranscodeH264 = reader.GetBoolean(reader.GetOrdinal("TranscodeH264"));   // Prompt 105
+            var iAt = reader.GetOrdinal("StatsComputedAt");
+            if (!reader.IsDBNull(iAt))
+            {
+                DateTime? Tgl(string c) { var i = reader.GetOrdinal(c); return reader.IsDBNull(i) ? null : reader.GetDateTime(i); }
+                hasil.Stats = new CctvRecordingStatsDto
+                {
+                    TotalBytes = reader.GetInt64(reader.GetOrdinal("StatsTotalBytes")),
+                    FileCount = reader.GetInt32(reader.GetOrdinal("StatsFileCount")),
+                    ArchiveBytes = reader.GetInt64(reader.GetOrdinal("StatsArchiveBytes")),
+                    OldestAt = Tgl("StatsOldestAt"),
+                    NewestAt = Tgl("StatsNewestAt"),
+                    ComputedAt = reader.GetDateTime(iAt),
+                    IsStale = reader.GetBoolean(reader.GetOrdinal("StatsStale"))
+                };
+            }
 
             if (await reader.NextResultAsync(ct))
             {
@@ -186,12 +248,14 @@ public class CctvCameraService
                 @IpAddress = @IpAddress, @SerialNo = @SerialNo, @NvrChannel = @NvrChannel,
                 @SortOrder = @SortOrder, @IsVisible = @IsVisible, @Note = @Note,
                 @RecordQuality = @RecordQuality, @RtspPort = @RtspPort, @RtspChannel = @RtspChannel,
-                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @UserId = @UserId",
+                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @LensType = @LensType,
+                @StorageId = @StorageId, @RetentionDays = @RetentionDays, @TranscodeH264 = @TranscodeH264, @UserId = @UserId",
             P("@Name", r.Name), P("@Area", r.Area), P("@MtxPath", r.MtxPath),
             P("@IpAddress", NullIfEmpty(r.IpAddress)), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
             P("@SortOrder", r.SortOrder), P("@IsVisible", r.IsVisible), P("@Note", r.Note),
             P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@RtspPort", r.RtspPort), P("@RtspChannel", r.RtspChannel),
-            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@UserId", userId));
+            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@LensType", NullIfEmpty(r.LensType)),
+            P("@StorageId", r.StorageId), P("@RetentionDays", r.RetentionDays), P("@TranscodeH264", r.TranscodeH264), P("@UserId", userId));
 
         if (hasil.Success && hasil.Id > 0) await TerapkanAsync(hasil.Id);
         return hasil;
@@ -209,15 +273,18 @@ public class CctvCameraService
                 @IpAddress = @IpAddress, @SerialNo = @SerialNo, @NvrChannel = @NvrChannel,
                 @SortOrder = @SortOrder, @IsVisible = @IsVisible, @Note = @Note,
                 @RecordQuality = @RecordQuality, @RtspPort = @RtspPort, @RtspChannel = @RtspChannel,
-                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @UserId = @UserId",
+                @RtspUser = @RtspUser, @RtspSecret = @RtspSecret, @LensType = @LensType,
+                @StorageId = @StorageId, @RetentionDays = @RetentionDays, @TranscodeH264 = @TranscodeH264, @UserId = @UserId",
             P("@CameraId", cameraId), P("@Name", r.Name), P("@Area", r.Area),
             P("@IpAddress", NullIfEmpty(r.IpAddress)), P("@SerialNo", r.SerialNo), P("@NvrChannel", r.NvrChannel),
             P("@SortOrder", r.SortOrder), P("@IsVisible", r.IsVisible), P("@Note", r.Note),
             P("@RecordQuality", NullIfEmpty(r.RecordQuality)), P("@RtspPort", r.RtspPort), P("@RtspChannel", r.RtspChannel),
-            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@UserId", userId));
+            P("@RtspUser", NullIfEmpty(r.RtspUser)), SecretParam(secret), P("@LensType", NullIfEmpty(r.LensType)),
+            P("@StorageId", r.StorageId), P("@RetentionDays", r.RetentionDays), P("@TranscodeH264", r.TranscodeH264), P("@UserId", userId));
 
         var adaUbahSource = !string.IsNullOrWhiteSpace(r.RecordQuality) || r.RtspPort.HasValue
-                            || r.RtspChannel.HasValue || r.HasCredential;
+                            || r.RtspChannel.HasValue || r.HasCredential || r.StorageId.HasValue || r.RetentionDays.HasValue   // Prompt 103 (+ Tambahan A)
+                            || r.TranscodeH264.HasValue;   // Prompt 105
         if (hasil.Success && adaUbahSource) await TerapkanAsync(cameraId);
         return hasil;
     }
@@ -246,15 +313,54 @@ public class CctvCameraService
         return hasil;
     }
 
-    // Terapkan satu kamera ke MediaMTX dengan nilai dari DB (sumber kebenaran), bukan dari request.
-    private async Task TerapkanAsync(int cameraId)
+    // Prompt 103 Tambahan A: "Atur masa simpan" banyak kamera sekaligus (RetentionDays 0 = bawaan server).
+    public async Task<(bool Success, string Error, int Changed)> SetRetentionAsync(CctvCameraRetentionRequest r, int userId)
+    {
+        var ids = r.CameraIds.Where(i => i > 0).Distinct().ToList();
+        if (ids.Count == 0) return (false, "Pilih minimal satu kamera.", 0);
+
+        var hasil = await ManageAsync(
+            "EXEC cctv.SIS_Camera_Manage @Action = 'SET_RETENTION', @CameraIds = @CameraIds, @RetentionDays = @RetentionDays, @UserId = @UserId",
+            P("@CameraIds", System.Text.Json.JsonSerializer.Serialize(ids)), P("@RetentionDays", r.RetentionDays), P("@UserId", userId));
+
+        if (hasil.Success) await TerapkanAsync(ids.ToArray());
+        return hasil;
+    }
+
+    // Tambahan A: masa simpan bawaan server (recordDeleteAfter pathdefaults) dalam jam. Null = tidak terbaca.
+    public async Task<double?> DefaultRetentionHoursAsync(CancellationToken ct = default)
+    {
+        var d = await _mtx.GetPathDefaultsAsync(ct);
+        if (d.Outcome != CctvMtxCallOutcome.Ok || d.Config is null) return null;
+        var raw = d.Config.TryGetPropertyValue("recordDeleteAfter", out var v) && v is System.Text.Json.Nodes.JsonValue jv
+                  && jv.TryGetValue<string>(out var s) ? s : null;
+        return CctvRecordPath.ParseDuration(raw)?.TotalHours;
+    }
+
+    // Prompt 103: "Pindahkan lokasi rekaman" banyak kamera sekaligus (StorageId 0 = bawaan server).
+    // Simpan ke DB dulu, lalu terapkan langsung satu per satu; gagal menerapkan -> diulang tick berikutnya.
+    public async Task<(bool Success, string Error, int Changed)> SetStorageAsync(CctvCameraStorageMoveRequest r, int userId)
+    {
+        var ids = r.CameraIds.Where(i => i > 0).Distinct().ToList();
+        if (ids.Count == 0) return (false, "Pilih minimal satu kamera.", 0);
+
+        var hasil = await ManageAsync(
+            "EXEC cctv.SIS_Camera_Manage @Action = 'SET_STORAGE', @CameraIds = @CameraIds, @StorageId = @StorageId, @UserId = @UserId",
+            P("@CameraIds", System.Text.Json.JsonSerializer.Serialize(ids)), P("@StorageId", r.StorageId), P("@UserId", userId));
+
+        if (hasil.Success) await TerapkanAsync(ids.ToArray());
+        return hasil;
+    }
+
+    // Terapkan kamera ke MediaMTX dengan nilai dari DB (sumber kebenaran), bukan dari request.
+    private async Task TerapkanAsync(params int[] cameraIds)
     {
         if (!_qualitySync.Enabled) return;
         try
         {
             var targets = await GetSyncTargetsAsync();
-            var cam = targets.Cameras.FirstOrDefault(c => c.CameraId == cameraId);
-            if (cam is not null) await _qualitySync.ApplyCameraAsync(_mtx, cam, CancellationToken.None);
+            foreach (var cam in targets.Cameras.Where(c => cameraIds.Contains(c.CameraId)))
+                await _qualitySync.ApplyCameraAsync(_mtx, cam, targets, _storage, CancellationToken.None);
         }
         catch (SqlException)
         {
@@ -292,7 +398,12 @@ public class CctvCameraService
                     RtspChannel = reader.GetInt32(reader.GetOrdinal("RtspChannel")),
                     RtspSecret = reader.IsDBNull(iSecret) ? null : (byte[])reader.GetValue(iSecret),
                     MtxExtraJson = Str(reader, "MtxExtraJson"),
-                    RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub
+                    RecordQuality = Str(reader, "RecordQuality") ?? CctvRecordQuality.Sub,
+                    StorageId = Int(reader, "StorageId"),          // Prompt 103
+                    StorageRoot = Str(reader, "StorageRoot"),
+                    RetentionDays = Int(reader, "RetentionDays"),          // Tambahan A
+                    RetentionEverSet = reader.GetBoolean(reader.GetOrdinal("RetentionEverSet")),
+                    TranscodeH264 = reader.GetBoolean(reader.GetOrdinal("TranscodeH264"))   // Prompt 105
                 });
             }
 
@@ -301,7 +412,15 @@ public class CctvCameraService
                 while (await reader.ReadAsync(ct)) deleted.Add(reader.GetString(0));
             }
 
-            return new CctvSyncTargets(cameras, deleted);
+            // Prompt 103: semua lokasi (termasuk yang dihapus).
+            var storages = new List<CctvSyncStorage>();
+            if (await reader.NextResultAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                    storages.Add(new CctvSyncStorage(reader.GetInt32(0), reader.GetString(1), reader.GetBoolean(2)));
+            }
+
+            return new CctvSyncTargets(cameras, deleted, storages);
         }
         finally
         {
@@ -435,6 +554,25 @@ public class CctvCameraService
             P("@DivisionIds", string.Join(",", r.DivisionIds.Distinct())),
             P("@UserId", userId));
 
+    // Prompt 102: simpan "Atur 5 arah". Validasi isi (5 arah, rentang angka) di sini; sama dengan bawaan
+    // -> NULL (ikut bawaan). Kamera harus sudah tersimpan sebagai FISHEYE (ditegakkan SP).
+    public Task<(bool Success, string Error, int Id)> SetFisheyeAsync(int cameraId, string? fisheyeJson, int userId)
+    {
+        string? json = null;
+        if (!string.IsNullOrWhiteSpace(fisheyeJson))
+        {
+            if (!CctvFisheye.TryParse(fisheyeJson, out var config, out var err))
+                return Task.FromResult((false, err ?? "Pengaturan fisheye tidak valid.", 0));
+            if (!CctvFisheye.IsDefault(config!)) json = CctvFisheye.Serialize(config!);
+        }
+
+        return ManageAsync(
+            "EXEC cctv.SIS_Camera_Manage @Action = 'SET_FISHEYE', @CameraId = @CameraId, @FisheyeJson = @FisheyeJson, @UserId = @UserId",
+            P("@CameraId", cameraId),
+            new SqlParameter("@FisheyeJson", SqlDbType.NVarChar, -1) { Value = (object?)json ?? DBNull.Value },
+            P("@UserId", userId));
+    }
+
     // Ambil path dari MediaMTX -> SYNC_ADD per path. Path yang sudah ada dilewati di SP.
     public async Task<CctvSyncResultDto> SyncAsync(int userId, CancellationToken ct = default)
     {
@@ -444,8 +582,10 @@ public class CctvCameraService
 
         // Path ubahan H264 ("<path>_h264") bukan kamera tersendiri -- dipakai live view kamera induknya.
         // Prompt 100: path mosaik TV ("mos_*") juga bukan kamera.
+        // Prompt 103: path arsip rekaman lama ("<path>_arsip<N>") juga bukan kamera.
         foreach (var path in mtx.Paths.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase)
-                     .Where(n => !IsLiveAlias(n) && !CctvMosaicRules.IsMosaicPath(n)))
+                     .Where(n => !IsLiveAlias(n) && !CctvMosaicRules.IsMosaicPath(n)
+                                 && !CctvRecordPath.IsArchivePath(n)))   // Prompt 103: path arsip bukan kamera
         {
             var ids = await _db.Database.SqlQueryRaw<int>(
                     "EXEC cctv.SIS_Camera_Manage @Action = 'SYNC_ADD', @MtxPath = @MtxPath, @UserId = @UserId",
@@ -459,22 +599,28 @@ public class CctvCameraService
     }
 
     // Path kamera hidup (dipakai token stream Prompt 92). Null kalau tidak ada / sudah dihapus.
-    public async Task<(string MtxPath, string Name)?> GetPathAsync(int cameraId, CancellationToken ct = default)
+    public async Task<(string MtxPath, string Name, bool TranscodeH264)?> GetPathAsync(int cameraId, CancellationToken ct = default)
     {
         var detail = await GetByIdAsync(cameraId, ct);
-        return detail is null ? null : (detail.MtxPath, detail.Name);
+        return detail is null ? null : (detail.MtxPath, detail.Name, detail.TranscodeH264);
     }
 
-    // 2026-11-24: kamera H265 di-ubah ke H264 oleh ffmpeg di MediaMTX (runOnReady) ke path "<path>_h264".
+    // Prompt 105: codec video yang sedang dikirim kamera menurut MediaMTX (form Ubah kamera).
+    public Task<string?> GetVideoCodecAsync(string mtxPath, CancellationToken ct = default) =>
+        _mtx.GetVideoCodecAsync(mtxPath, ct);
+
+    // 2026-11-24: kamera H265 di-ubah ke H264 oleh ffmpeg di MediaMTX ke path "<path>_h264".
+    // Prompt 105: hanya kamera ber-transcode_h264 = 1; perintahnya dibentuk CctvTranscode (runOnAvailable).
     private const string LiveAliasSuffix = "_h264";
 
     public static string LiveAlias(string mtxPath) => mtxPath + LiveAliasSuffix;
 
     public static bool IsLiveAlias(string mtxPath) => mtxPath.EndsWith(LiveAliasSuffix, StringComparison.OrdinalIgnoreCase);
 
-    // Path untuk LIVE view: "<path>_h264" kalau path itu ada & siap di MediaMTX, selain itu path kamera.
-    public async Task<string> GetLivePathAsync(string mtxPath, CancellationToken ct = default)
+    // Path untuk LIVE view: "<path>_h264" kalau transcode hidup dan path itu siap di MediaMTX, selain itu path kamera.
+    public async Task<string> GetLivePathAsync(string mtxPath, bool transcode, CancellationToken ct = default)
     {
+        if (!transcode) return mtxPath;   // Prompt 105
         var mtx = await _mtx.GetPathsAsync(ct);
         var alias = LiveAlias(mtxPath);
         return mtx.Paths.Any(p => p.Ready && string.Equals(p.Name, alias, StringComparison.OrdinalIgnoreCase))
@@ -520,7 +666,8 @@ public class CctvCameraService
                 Name = reader.GetString(reader.GetOrdinal("Name")),
                 Area = Str(reader, "Area"),
                 MtxPath = reader.GetString(reader.GetOrdinal("MtxPath")),
-                MatchedBy = reader.GetString(reader.GetOrdinal("MatchedBy"))
+                MatchedBy = reader.GetString(reader.GetOrdinal("MatchedBy")),
+                Fisheye = CctvFisheye.Effective(Str(reader, "LensType"), Str(reader, "FisheyeJson"))   // Prompt 102
             });
         }
     }

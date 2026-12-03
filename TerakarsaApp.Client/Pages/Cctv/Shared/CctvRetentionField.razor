@@ -1,0 +1,57 @@
+@using TerakarsaApp.Shared.Cctv
+
+@* Prompt 103 Tambahan A: "Masa simpan (hari)" di form Ubah Kamera (halaman Kamera & popup Live) + statistik
+   rekaman kamera (dihitung API sekali per jam). Kosong = bawaan server. Hanya CCTV_KODE yang bisa mengubah;
+   user lain hanya melihat. Konfirmasi memendekkan ditangani form induk (IsShortening). *@
+
+<div class="cc-field">
+    @if (CanEdit)
+    {
+        <label class="cc-label" for="@($"{IdPrefix}-simpan")">Masa simpan (hari)</label>
+        <input id="@($"{IdPrefix}-simpan")" class="cc-inp" type="number" min="@CctvRetention.MinDays" max="@CctvRetention.MaxDays"
+               value="@(Value > 0 ? Value.ToString() : "")" placeholder="@($"Bawaan server ({CctvRetention.Text(DefaultHours)})")"
+               @onchange="Ganti" />
+        <div class="cc-hint">Kosong = bawaan server (@CctvRetention.Text(DefaultHours)). 1–365 hari.</div>
+        @if (IsShortening(Value, SavedValue, DefaultHours))
+        {
+            <div class="cc-hint cc-c-offline">Lebih pendek dari sekarang: rekaman yang lebih tua dari @CctvRetention.Text(CctvRetention.EffectiveHours(Value, DefaultHours)) akan dihapus permanen oleh server rekaman.</div>
+        }
+    }
+    else
+    {
+        <span class="cc-label">Masa simpan</span>
+        <div>@(SavedValue > 0 ? $"{SavedValue} hari" : $"Bawaan server ({CctvRetention.Text(DefaultHours)})")</div>
+    }
+    <div class="cc-hint">
+        Rekaman: @CctvStatsText.Summary(Stats)
+        @if (Stats is not null)
+        {
+            <span> · dihitung @Stats.ComputedAt.ToString("dd/MM HH:mm")@(Stats.IsStale ? " (data lama — folder tidak terjangkau)" : "")</span>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string IdPrefix { get; set; } = "r";
+    [Parameter] public int Value { get; set; }                 // 0 = bawaan server
+    [Parameter] public EventCallback<int> ValueChanged { get; set; }
+    [Parameter] public int SavedValue { get; set; }
+    [Parameter] public double? DefaultHours { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public CctvRecordingStatsDto? Stats { get; set; }
+
+    // Memendekkan = masa simpan baru (jam) lebih kecil dari yang berlaku sekarang. Bawaan tidak terbaca -> anggap tidak.
+    public static bool IsShortening(int value, int saved, double? defaultHours)
+    {
+        var baru = CctvRetention.EffectiveHours(value, defaultHours);
+        var lama = CctvRetention.EffectiveHours(saved, defaultHours);
+        return baru is double b && lama is double l && b < l;
+    }
+
+    private Task Ganti(ChangeEventArgs e)
+    {
+        var s = e.Value?.ToString();
+        Value = int.TryParse(s, out var v) ? Math.Clamp(v, 0, CctvRetention.MaxDays) : 0;
+        return ValueChanged.InvokeAsync(Value);
+    }
+}

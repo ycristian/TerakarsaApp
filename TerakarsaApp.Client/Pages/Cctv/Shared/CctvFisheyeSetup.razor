@@ -1,0 +1,167 @@
+@using TerakarsaApp.Client.Services
+@using TerakarsaApp.Shared.Cctv
+@inject CctvApiService CctvApi
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* Prompt 102 -- "Atur 5 arah" kamera fisheye: pratinjau LIVE kamera itu (5 potongan, cctvFisheye.js),
+   tiap potongan bisa diseret (menoleh) dan di-zoom; Simpan menulis fisheye_json lewat
+   PUT api/cctv/cameras/{id}/fisheye (sama dengan bawaan -> NULL). Hak akses = hak edit kamera. *@
+
+<div class="cc-modal-back cc-fe-setup" @onclick="Batal" @onclick:stopPropagation="true">
+    <div class="cc-modal" role="dialog" aria-modal="true" aria-labelledby="@($"{VideoId}-t")" @onclick:stopPropagation="true">
+        <div class="cc-h" id="@($"{VideoId}-t")">Atur 5 arah · @CameraName</div>
+
+        @if (!string.IsNullOrEmpty(error))
+        {
+            <div class="cc-banner cc-banner-err">@error</div>
+        }
+
+        <div class="cc-video">
+            <video id="@VideoId" muted playsinline style="@(state == "playing" ? "" : "visibility:hidden")"></video>
+            @if (state != "playing")
+            {
+                <div class="cc-video-msg">@Pesan</div>
+            }
+        </div>
+
+        <div class="cc-hint">
+            Klik satu potongan untuk memperbesar, seret untuk menoleh, roda mouse / cubit untuk zoom, lalu
+            "Kembali ke 5 arah" untuk mengatur potongan lain. Di layar 5 arah, potongan juga bisa langsung diseret.
+            Urutan potongan: 1–2 baris atas (kiri ke kanan), 3–5 baris bawah.
+        </div>
+
+        <div class="cc-row" style="gap:8px">
+            <button type="button" class="cc-btn" disabled="@saving" @onclick="Bawaan">Kembalikan ke bawaan</button>
+            <span class="cc-grow"></span>
+            <button type="button" class="cc-btn" style="padding:0 18px" disabled="@saving" @onclick="Batal">Batal</button>
+            <button type="button" class="cc-btn cc-btn-p" style="padding:0 18px" disabled="@saving" @onclick="Simpan">
+                @(saving ? "Menyimpan..." : "Simpan")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int CameraId { get; set; }
+    [Parameter] public string CameraName { get; set; } = string.Empty;
+    // Pengaturan awal (yang berlaku sekarang). Null = bawaan.
+    [Parameter] public CctvFisheyeConfig? Config { get; set; }
+    // Disimpan -> pengaturan baru; null = batal.
+    [Parameter] public EventCallback<CctvFisheyeConfig?> OnClose { get; set; }
+
+    private static readonly TimeSpan TokenRefreshBefore = TimeSpan.FromMinutes(2);
+
+    private readonly string VideoId = "cc-fe-set-" + Guid.NewGuid().ToString("N")[..10];
+    private string state = "loading";   // loading | playing | retrying | nosignal | unsupported | notoken
+    private string? error;
+    private bool saving;
+    private bool disposed;
+    private DateTimeOffset? tokenExpiry;
+    private System.Threading.Timer? tokenTimer;
+    private DotNetObjectReference<CctvFisheyeSetup>? selfRef;
+
+    private string Pesan => state switch
+    {
+        "retrying" => "Menyambung ulang...",
+        "nosignal" => "Tidak ada sinyal",
+        "unsupported" => "Browser tidak bisa memutar video ini",
+        "notoken" => "Gagal meminta izin putar. Tutup lalu coba lagi.",
+        _ => "Memuat..."
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || disposed) return;
+        selfRef = DotNetObjectReference.Create(this);
+
+        var token = await CctvApi.GetStreamTokenAsync(CameraId, live: true);
+        if (disposed) return;
+        if (token is null)
+        {
+            state = "notoken";
+            StateHasChanged();
+            return;
+        }
+
+        tokenExpiry = token.ExpiresAt;
+        await JS.InvokeVoidAsync("cctvPlayer.start", VideoId, CctvApi.HlsUrl(token.Path), token.Token, selfRef,
+            CameraId, CctvApi.WebRtcUrl(token.Path, token.WebRtcBaseUrl), Config ?? CctvFisheye.Default());
+        await JS.InvokeAsync<bool>("cctvFisheye.setInteractive", VideoId, true,
+            new { hint = "Klik potongan untuk memperbesar · seret untuk menoleh" });
+
+        tokenTimer = new System.Threading.Timer(_ => InvokeAsync(PerbaruiToken), null,
+            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+    }
+
+    private async Task PerbaruiToken()
+    {
+        if (disposed || tokenExpiry is null || tokenExpiry.Value - DateTimeOffset.UtcNow > TokenRefreshBefore) return;
+        var token = await CctvApi.GetStreamTokenAsync(CameraId, live: true);
+        if (disposed || token is null) return;
+        tokenExpiry = token.ExpiresAt;
+        await JS.InvokeVoidAsync("cctvPlayer.setToken", VideoId, token.Token);
+    }
+
+    [JSInvokable]
+    public Task OnPlayerState(int cameraId, string newState)
+    {
+        if (disposed) return Task.CompletedTask;
+        state = newState;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task Bawaan()
+    {
+        error = null;
+        await JS.InvokeVoidAsync("cctvFisheye.setConfig", VideoId, CctvFisheye.Default());
+    }
+
+    private async Task Simpan()
+    {
+        error = null;
+        saving = true;
+        try
+        {
+            // Arah yang sedang tampil (termasuk hasil seret). Tanpa WebGL -> pengaturan awal apa adanya.
+            var cfg = await JS.InvokeAsync<CctvFisheyeConfig?>("cctvFisheye.getConfig", VideoId)
+                      ?? Config ?? CctvFisheye.Default();
+            var err = CctvFisheye.Validate(cfg);
+            if (err is not null)
+            {
+                error = err;
+                return;
+            }
+
+            var (ok, msg, _) = await CctvApi.SetFisheyeAsync(CameraId,
+                CctvFisheye.IsDefault(cfg) ? null : CctvFisheye.Serialize(cfg));
+            if (!ok)
+            {
+                error = msg;
+                return;
+            }
+            await OnClose.InvokeAsync(CctvFisheye.Normalize(cfg));
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task Batal()
+    {
+        if (saving) return;
+        await OnClose.InvokeAsync(null);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        tokenTimer?.Dispose();
+        try { await JS.InvokeVoidAsync("cctvPlayer.stop", VideoId); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) { }
+        selfRef?.Dispose();
+    }
+}

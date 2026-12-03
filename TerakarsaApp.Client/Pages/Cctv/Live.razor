@@ -41,6 +41,11 @@
         <div class="cc-banner">Server rekaman tidak terjangkau — status kamera tidak diketahui</div>
     }
 
+    @foreach (var a in storageAlerts)
+    {
+        <div class="cc-banner @(a.Severe ? "cc-banner-err" : "")">@a.Message</div>
+    }
+
     <div class="cc-row">
         <div class="cc-row cc-grow" style="gap:8px">
             <button type="button" class="cc-chip @(area is null ? "is-on" : "")" @onclick="() => PilihArea(null)">Semua · @cameras.Count</button>
@@ -146,7 +151,7 @@
                     </div>
                     <div class="cc-cam-foot">
                         <div class="cc-grow" style="min-width:0">
-                            <div class="cc-cam-name">@cam.Name@if (cam.IsMain) {<span class="cc-badge-hd" title="Kualitas rekaman Main (1080p)">HD</span>}</div>
+                            <div class="cc-cam-name">@cam.Name@if (cam.IsMain) {<span class="cc-badge-hd" title="Kualitas rekaman Main (1080p)">HD</span>}@if (cam.IsFisheye) {<span class="cc-badge-360" title="Kamera 360 (fisheye) -- tampil 5 arah lurus">360</span>}</div>
                             <div class="cc-cam-area">@(cam.Area ?? "—")@if (!string.IsNullOrWhiteSpace(cam.SerialNo)) {<span class="cc-cam-serial">@cam.SerialNo</span>}</div>
                         </div>
                         @* Sedang LIVE = tombol Stop; selain itu (memuat / tidak ada sinyal / dihentikan) = tombol Putar. *@
@@ -326,13 +331,18 @@
         _ => "Tidak ada sinyal"
     };
 
+    // Prompt 103: peringatan lokasi rekaman (tidak terjangkau / hampir penuh / disk perlu dicek).
+    private List<CctvStorageAlertDto> storageAlerts = new();
+
     protected override async Task OnInitializedAsync()
     {
+        var alertTask = CctvApi.GetStorageAlertsAsync();
         var resp = await CctvApi.GetCamerasAsync(onlyVisible: true);
         cameras = resp.Cameras;
         mtxReachable = resp.MtxReachable;
         HitungArea();
         loaded = true;
+        storageAlerts = await alertTask;
     }
 
     private void HitungArea()
@@ -454,6 +464,9 @@
         }
     }
 
+    private static string KunciFisheye(CctvCameraDto c) =>
+        c.Fisheye is null ? "" : CctvFisheye.Serialize(c.Fisheye);
+
     // Baca ulang daftar kamera; stream di halaman aktif hanya di-restart kalau susunannya berubah.
     private async Task MuatUlangDaftar()
     {
@@ -462,14 +475,18 @@
         if (disposed) return;
         // Status kamera yang sedang diputar dipertahankan (dibaca player, bukan dari daftar ini).
         var lama = cameras.ToDictionary(c => c.CameraId);
+        var lensaBerubah = new List<int>();   // Prompt 102: jenis lensa / arah fisheye diubah lewat Ubah kamera
         foreach (var c in resp.Cameras)
         {
             if (lama.TryGetValue(c.CameraId, out var l) && states.ContainsKey(c.CameraId))
             {
                 c.Status = l.Status;
                 c.VideoCodec = l.VideoCodec;
+                if (KunciFisheye(l) != KunciFisheye(c)) lensaBerubah.Add(c.CameraId);
             }
         }
+        // diputar ulang dengan pengaturan baru (TerapkanSelisih di bawah memulai lagi)
+        foreach (var id in lensaBerubah) await StopKamera(id);
         cameras = resp.Cameras;
         if (resp.Cameras.Count > 0) mtxReachable = resp.MtxReachable;
         HitungArea();
@@ -549,10 +566,17 @@
                             && states.TryGetValue(c.CameraId, out var s) && s == "nosignal")
                 .ToList();
             var offline = cams.Where(c => c.Status == CctvCameraStatus.Offline && !stoppedIds.Contains(c.CameraId)).ToList();
-            if (gagalToken.Count == 0 && offline.Count == 0) return;
+            // Prompt 105: H.265 menunggu transcode siap, atau path transcode yang diputar terputus
+            // (dimatikan di Master Kamera / ffmpeg berhenti) -> baca ulang path live-nya.
+            var alihan = cams.Where(c => c.Status != CctvCameraStatus.Offline && !stoppedIds.Contains(c.CameraId)
+                                         && (H265Saja(c)
+                                             || (c.LivePath is not null && states.TryGetValue(c.CameraId, out var s)
+                                                                        && s is "retrying" or "nosignal")))
+                .ToList();
+            if (gagalToken.Count == 0 && offline.Count == 0 && alihan.Count == 0) return;
 
             var kembali = new List<CctvCameraDto>(gagalToken);
-            if (offline.Count > 0)
+            if (offline.Count > 0 || alihan.Count > 0)
             {
                 var resp = await CctvApi.GetCamerasAsync(onlyVisible: true);
                 if (gen != generation || disposed || hidden) return;
@@ -567,6 +591,21 @@
                     c.LivePath = b.LivePath;
                     if (IsStreamable(c)) kembali.Add(c);
                 }
+
+                foreach (var c in alihan)
+                {
+                    if (!baru.TryGetValue(c.CameraId, out var b) || b.Status != CctvCameraStatus.Online) continue;
+                    var sama = b.LivePath == c.LivePath && b.IsH265 == c.IsH265;
+                    c.TranscodeH264 = b.TranscodeH264;
+                    c.VideoCodec = b.VideoCodec;
+                    c.LivePath = b.LivePath;
+                    if (sama) continue;
+                    await StopKamera(c.CameraId);
+                    if (gen != generation || disposed || hidden) return;
+                    kembali.RemoveAll(k => k.CameraId == c.CameraId);
+                    if (IsStreamable(c)) kembali.Add(c);
+                }
+                if (alihan.Count > 0) StateHasChanged();
             }
 
             if (kembali.Count == 0) return;
@@ -622,7 +661,8 @@
             tokenExpiry[cam.CameraId] = token.ExpiresAt;
             states[cam.CameraId] = "loading";
             await JS.InvokeVoidAsync("cctvPlayer.start", $"cc-v-{cam.CameraId}", CctvApi.HlsUrl(token.Path),
-                token.Token, selfRef, cam.CameraId, CctvApi.WebRtcUrl(token.Path, token.WebRtcBaseUrl));
+                token.Token, selfRef, cam.CameraId, CctvApi.WebRtcUrl(token.Path, token.WebRtcBaseUrl),
+                cam.Fisheye);   // Prompt 102: kamera 360 -> 5 arah lurus (null = kamera biasa)
         }
 
         StateHasChanged();

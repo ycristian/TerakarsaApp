@@ -1,0 +1,478 @@
+@page "/cctv/lokasi"
+@attribute [Authorize]
+@layout TerakarsaApp.Client.Layout.CctvLayout
+@using System.Globalization
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using TerakarsaApp.Client.Pages.Cctv.Shared
+@using TerakarsaApp.Client.Services
+@using TerakarsaApp.Shared.Cctv
+@inject CctvApiService CctvApi
+@inject AuthenticationStateProvider AuthStateProvider
+@implements IDisposable
+
+@* Prompt 103 -- lokasi rekaman (folder induk per drive), sisa ruang, kesehatan disk, arsip rekaman lama.
+   Hanya module CCTV_KODE (owner); API api/cctv/storages juga menolak 403. Kamera mana merekam ke lokasi
+   mana diatur di tab Kamera. Lokasi penuh / tidak terjangkau hanya peringatan -- tidak ada pindah otomatis. *@
+
+<PageTitle>CCTV · Lokasi rekaman</PageTitle>
+
+<CctvTabs Active="lokasi" />
+
+<div class="cc-body">
+    @if (!bolehKode)
+    {
+        <div class="cc-banner">Halaman ini hanya untuk pemilik module "CCTV — kode kamera".</div>
+    }
+    else
+    {
+        <div class="cc-row">
+            <div class="cc-grow">
+                <div class="cc-h">Lokasi rekaman</div>
+                <div class="cc-sub">Folder tempat server rekaman menyimpan video. Kamera dipindah lokasinya dari tab Kamera.</div>
+            </div>
+            <button type="button" class="cc-btn" disabled="@(!loaded)" @onclick="Muat">Muat ulang</button>
+            <button type="button" class="cc-btn cc-btn-p" @onclick="Tambah">Tambah lokasi</button>
+        </div>
+
+        @if (loaded && data is null)
+        {
+            <div class="cc-banner cc-banner-err">Data lokasi rekaman gagal dimuat.</div>
+        }
+
+        @if (data is not null)
+        {
+            @if (!data.PathSyncEnabled)
+            {
+                <div class="cc-banner">API ini tidak berjalan di server rekaman (Cctv:PathSyncEnabled = false) — sisa ruang dan kesehatan disk tidak dibaca, folder tidak dibuat, kamera tidak dipindah dari sini. Perubahan tersimpan tetap diterapkan API server rekaman.</div>
+            }
+
+            @foreach (var a in data.Alerts)
+            {
+                <div class="cc-banner @(a.Severe ? "cc-banner-err" : "")">@a.Message</div>
+            }
+
+            @switch (data.HealthFileState)
+            {
+                case CctvDiskHealthFileState.BelumAda:
+                    <div class="cc-banner">Data kesehatan disk belum ada — task "disk-health" di server rekaman belum terpasang / belum jalan.</div>
+                    break;
+                case CctvDiskHealthFileState.Lama:
+                    <div class="cc-banner">Data kesehatan disk sudah lama (diambil @Waktu(data.HealthGeneratedAt)) — cek task "disk-health" di server rekaman.</div>
+                    break;
+                case CctvDiskHealthFileState.Rusak:
+                    <div class="cc-banner">File data kesehatan disk tidak terbaca.</div>
+                    break;
+            }
+        }
+
+        <div class="cc-table-wrap">
+            <table class="cc-table">
+                <thead>
+                    <tr>
+                        <th>Nama</th>
+                        <th>Folder</th>
+                        <th>Kamera</th>
+                        <th style="min-width:220px">Sisa ruang</th>
+                        <th style="min-width:200px">Rekaman &amp; perkiraan</th>
+                        <th>Kesehatan disk</th>
+                        <th><span class="visually-hidden">Aksi</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!loaded)
+                    {
+                        <tr><td colspan="7" class="cc-muted">Memuat...</td></tr>
+                    }
+                    else if (data is not null && data.Storages.Count == 0)
+                    {
+                        <tr><td colspan="7" class="cc-muted">Belum ada lokasi. Semua kamera merekam ke lokasi bawaan server. Klik "Tambah lokasi".</td></tr>
+                    }
+                    @foreach (var s in data?.Storages ?? new())
+                    {
+                        <tr class="@(form?.StorageId == s.StorageId ? "is-sel" : "")">
+                            <td class="cc-strong">
+                                @s.Name
+                                @if (!string.IsNullOrWhiteSpace(s.Note))
+                                {
+                                    <div class="cc-sync-wait">@s.Note</div>
+                                }
+                            </td>
+                            <td class="cc-nowrap">@s.RootPath</td>
+                            <td>
+                                @s.CameraCount
+                                @if (s.ArchiveCount > 0)
+                                {
+                                    <div class="cc-sync-wait">@s.ArchiveCount arsip</div>
+                                }
+                            </td>
+                            <td>
+                                @if (!data!.PathSyncEnabled)
+                                {
+                                    <span class="cc-muted">tidak dibaca</span>
+                                }
+                                else if (!s.Reachable)
+                                {
+                                    <span class="cc-c-offline">Tidak terjangkau</span>
+                                }
+                                else
+                                {
+                                    var pakai = s.TotalBytes > 0 ? 100.0 * s.UsedBytes!.Value / s.TotalBytes!.Value : 0;
+                                    <div class="cc-space-bar" title="@($"{pakai:0.#}% terpakai")">
+                                        <div class="cc-space-fill @(s.FreePercent < 10 ? "is-low" : "")" style="width:@(pakai.ToString("0.#", CultureInfo.InvariantCulture))%"></div>
+                                    </div>
+                                    <div class="cc-sync-wait">
+                                        Sisa <span class="@(s.FreePercent < 10 ? "cc-c-offline" : "cc-strong")">@Ukuran(s.FreeBytes)</span>
+                                        (@($"{s.FreePercent:0.#}")%) · terpakai @Ukuran(s.UsedBytes) dari @Ukuran(s.TotalBytes)
+                                    </div>
+                                }
+                            </td>
+                            <td>
+                                <div>Tercatat <span class="cc-strong">@CctvStatsText.Bytes(s.RecordedBytes)</span>@(s.ArchiveBytes > 0 ? $" + arsip {CctvStatsText.Bytes(s.ArchiveBytes)}" : "")</div>
+                                <div class="cc-sync-wait @(s.TotalBytes is long cap && s.EstimateBytes > cap ? "cc-c-offline" : "")">
+                                    Perkiraan kebutuhan @CctvStatsText.Bytes(s.EstimateBytes)@(s.TotalBytes is long kap ? $" dari {CctvStatsText.Bytes(kap)}" : "")
+                                    @(s.EstimateMissing > 0 ? $" · {s.EstimateMissing} kamera belum cukup data" : "")
+                                </div>
+                            </td>
+                            <td>
+                                @if (s.Disk is { } d)
+                                {
+                                    <span class="@KelasSehat(d.Status)">@CctvDiskHealthStatus.Text(d.Status)</span>
+                                    <div class="cc-sync-wait">@DetailDisk(d)</div>
+                                }
+                                else
+                                {
+                                    <span class="cc-muted">—</span>
+                                }
+                            </td>
+                            <td style="padding:4px 14px">
+                                <button type="button" class="cc-btn cc-btn-link" @onclick="() => Ubah(s)">Ubah</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (data?.HealthGeneratedAt is not null)
+        {
+            <div class="cc-hint">Data kesehatan disk diambil @Waktu(data.HealthGeneratedAt).</div>
+        }
+        @if (data is not null)
+        {
+            <div class="cc-hint">
+                Masa simpan bawaan server: @CctvRetention.Text(data.DefaultRetentionHours).
+                Perkiraan kebutuhan = rata-rata MB/hari tiap kamera × masa simpannya (diatur per kamera di tab Kamera).
+                @if (data.StatsRunAt is DateTime at)
+                {
+                    <span>Statistik rekaman dihitung @at.ToString("dd/MM/yyyy HH:mm") (@(data.StatsRunFiles?.ToString("N0", CultureInfo.GetCultureInfo("id-ID"))) file, @(data.StatsRunSeconds?.ToString("0.0", CultureInfo.GetCultureInfo("id-ID"))) detik).</span>
+                }
+                else
+                {
+                    <span>Statistik rekaman dihitung server sekali per jam (belum ada putaran sejak API dinyalakan).</span>
+                }
+            </div>
+        }
+
+        @if (form is not null)
+        {
+            <div class="cc-form-wrap">
+                <div class="cc-card cc-form">
+                    <div class="cc-h">@(form.StorageId.HasValue ? $"Ubah lokasi · {form.Name}" : "Tambah lokasi")</div>
+
+                    @if (!string.IsNullOrEmpty(formError))
+                    {
+                        <div class="cc-banner cc-banner-err">@formError</div>
+                    }
+
+                    <div class="cc-grid2">
+                        <div class="cc-field">
+                            <label class="cc-label" for="l-nama">Nama</label>
+                            <input id="l-nama" class="cc-inp" @bind="form.Name" @bind:event="oninput" maxlength="50" placeholder="mis. HDD 3 TB" />
+                        </div>
+                        <div class="cc-field">
+                            <label class="cc-label" for="l-urut">Urutan</label>
+                            <input id="l-urut" class="cc-inp" type="number" @bind="form.SortOrder" />
+                        </div>
+                    </div>
+
+                    <div class="cc-field">
+                        <label class="cc-label" for="l-folder">Folder di server rekaman</label>
+                        <input id="l-folder" class="cc-inp" @bind="form.RootPath" maxlength="200" placeholder="mis. G:\rekaman" />
+                        <div class="cc-hint">Path Windows lengkap, tanpa garis miring di akhir, bukan akar drive saja. Folder dibuat otomatis kalau belum ada. Tidak bisa diubah kalau sudah dipakai kamera / punya arsip — buat lokasi baru saja.</div>
+                    </div>
+
+                    <div class="cc-field">
+                        <label class="cc-label" for="l-note">Catatan</label>
+                        <input id="l-note" class="cc-inp" @bind="form.Note" maxlength="200" />
+                    </div>
+
+                    <div class="cc-row">
+                        <button type="button" class="cc-btn cc-btn-p" style="padding:0 18px" disabled="@isSaving" @onclick="Simpan">
+                            @(isSaving ? "Menyimpan..." : "Simpan")
+                        </button>
+                        <button type="button" class="cc-btn" style="padding:0 18px" disabled="@isSaving" @onclick="Batal">Batal</button>
+                        <span class="cc-grow"></span>
+                        @if (form.StorageId.HasValue)
+                        {
+                            <button type="button" class="cc-btn cc-btn-danger" disabled="@isSaving" @onclick="Hapus">
+                                @(confirmDelete ? "Yakin hapus?" : "Hapus")
+                            </button>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+
+        <div>
+            <div class="cc-h">Arsip rekaman lama</div>
+            <div class="cc-sub">Rekaman sebelum kamera dipindah lokasi. Tetap bisa diputar di Playback sampai masa simpannya habis, lalu terhapus sendiri.</div>
+        </div>
+        <div class="cc-table-wrap">
+            <table class="cc-table">
+                <thead>
+                    <tr>
+                        <th>Kamera</th>
+                        <th>Lokasi asal</th>
+                        <th>Pindah ke</th>
+                        <th>Tanggal pindah</th>
+                        <th>Terhapus sekitar</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (loaded && (data?.Archives.Count ?? 0) == 0)
+                    {
+                        <tr><td colspan="6" class="cc-muted">Tidak ada arsip.</td></tr>
+                    }
+                    @foreach (var a in data?.Archives ?? new())
+                    {
+                        <tr>
+                            <td class="cc-strong">@a.CameraName <span class="cc-sync-wait">@a.MtxPath</span></td>
+                            <td>@(a.FromStorageName ?? "Bawaan server")</td>
+                            <td>@(a.ToStorageName ?? "Bawaan server")</td>
+                            <td class="cc-nowrap">@a.MovedAt.ToString("dd/MM/yyyy HH:mm")</td>
+                            <td class="cc-nowrap">@(a.ExpiresAt?.ToString("dd/MM/yyyy") ?? "tidak dihapus")</td>
+                            <td>
+                                <span class="@KelasArsip(a.Status)">@CctvArchiveStatus.Text(a.Status)</span>
+                                @if (!string.IsNullOrWhiteSpace(a.LastError))
+                                {
+                                    <div class="cc-sync-wait">@a.LastError</div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if ((data?.OtherDisks.Count ?? 0) > 0)
+        {
+            <div>
+                <div class="cc-h">Disk lain di server</div>
+                <div class="cc-sub">Bukan lokasi rekaman (mis. disk sistem). Hanya dilihat.</div>
+            </div>
+            <div class="cc-table-wrap">
+                <table class="cc-table">
+                    <thead>
+                        <tr>
+                            <th>Disk</th>
+                            <th>Drive</th>
+                            <th>Ukuran</th>
+                            <th>Kesehatan</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var d in data!.OtherDisks)
+                        {
+                            <tr>
+                                <td class="cc-strong">@(d.Model ?? $"Disk {d.Number}") <span class="cc-sync-wait">@(d.MediaType) @(d.SerialLast4 is null ? "" : $"· …{d.SerialLast4}")</span></td>
+                                <td>@(d.DriveLetters.Count == 0 ? "—" : string.Join(", ", d.DriveLetters.Select(l => l + ":")))</td>
+                                <td class="cc-nowrap">@Ukuran(d.SizeBytes)</td>
+                                <td>
+                                    <span class="@KelasSehat(d.Status)">@CctvDiskHealthStatus.Text(d.Status)</span>
+                                    <div class="cc-sync-wait">@DetailDisk(d)</div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(toast))
+{
+    <div class="cc-toast" role="status">@toast</div>
+}
+
+@code {
+    private class FormModel
+    {
+        public int? StorageId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string RootPath { get; set; } = string.Empty;
+        public string? Note { get; set; }
+        public int? SortOrder { get; set; }
+    }
+
+    private bool bolehKode;
+    private bool loaded;
+    private CctvStorageOverviewResponse? data;
+    private FormModel? form;
+    private string? formError;
+    private bool isSaving;
+    private bool confirmDelete;
+    private string? toast;
+    private CancellationTokenSource? toastCts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        bolehKode = state.User.HasClaim("module", "CCTV_KODE");
+        if (bolehKode) await Muat();
+        loaded = true;
+    }
+
+    private async Task Muat()
+    {
+        loaded = false;
+        data = await CctvApi.GetStorageOverviewAsync();
+        loaded = true;
+    }
+
+    private void Tambah()
+    {
+        formError = null;
+        confirmDelete = false;
+        form = new FormModel();
+    }
+
+    private void Ubah(CctvStorageDto s)
+    {
+        formError = null;
+        confirmDelete = false;
+        form = new FormModel { StorageId = s.StorageId, Name = s.Name, RootPath = s.RootPath, Note = s.Note, SortOrder = s.SortOrder };
+    }
+
+    private void Batal()
+    {
+        form = null;
+        formError = null;
+        confirmDelete = false;
+    }
+
+    private async Task Simpan()
+    {
+        if (form is null) return;
+        formError = null;
+        if (string.IsNullOrWhiteSpace(form.Name)) { formError = "Nama lokasi wajib diisi."; return; }
+        if (string.IsNullOrWhiteSpace(form.RootPath)) { formError = "Folder wajib diisi, mis. G:\\rekaman."; return; }
+
+        isSaving = true;
+        try
+        {
+            var req = new CctvStorageSaveRequest { Name = form.Name.Trim(), RootPath = form.RootPath.Trim(), Note = form.Note, SortOrder = form.SortOrder };
+            var (ok, err, _) = form.StorageId.HasValue
+                ? await CctvApi.UpdateStorageAsync(form.StorageId.Value, req)
+                : await CctvApi.AddStorageAsync(req);
+            if (!ok)
+            {
+                formError = err;
+                return;
+            }
+            form = null;
+            await Muat();
+            Toast("Lokasi rekaman tersimpan.");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task Hapus()
+    {
+        if (form?.StorageId is null) return;
+        if (!confirmDelete)
+        {
+            confirmDelete = true;
+            return;
+        }
+
+        isSaving = true;
+        try
+        {
+            var (ok, err, _) = await CctvApi.DeleteStorageAsync(form.StorageId.Value);
+            confirmDelete = false;
+            if (!ok)
+            {
+                formError = err;
+                return;
+            }
+            form = null;
+            await Muat();
+            Toast("Lokasi rekaman dihapus.");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private static string Ukuran(long? bytes)
+    {
+        if (bytes is not long b) return "—";
+        string[] unit = { "B", "KB", "MB", "GB", "TB" };
+        double v = b;
+        var i = 0;
+        while (v >= 1024 && i < unit.Length - 1) { v /= 1024; i++; }
+        return $"{v.ToString(i >= 3 ? "0.##" : "0", CultureInfo.GetCultureInfo("id-ID"))} {unit[i]}";
+    }
+
+    private static string Waktu(DateTimeOffset? t) => t is null ? "—" : t.Value.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm");
+
+    private static string DetailDisk(CctvDiskDto d)
+    {
+        var x = new List<string>();
+        if (d.TemperatureC is int t) x.Add($"{t} °C");
+        if (d.PowerOnHours is long h) x.Add($"{h.ToString("N0", CultureInfo.GetCultureInfo("id-ID"))} jam nyala");
+        if (d.ReadErrors > 0 || d.WriteErrors > 0) x.Add($"error baca {d.ReadErrors ?? 0} / tulis {d.WriteErrors ?? 0}");
+        var model = string.Join(" ", new[] { d.Model, d.MediaType }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (model.Length > 0) x.Add(model);
+        return x.Count == 0 ? "data tidak tersedia" : string.Join(" · ", x);
+    }
+
+    private static string KelasSehat(string? status) => status switch
+    {
+        CctvDiskHealthStatus.Sehat => "cc-c-online",
+        CctvDiskHealthStatus.PerluDicek => "cc-c-warn",
+        CctvDiskHealthStatus.Bermasalah => "cc-c-offline",
+        _ => "cc-c-unknown"
+    };
+
+    private static string KelasArsip(string status) => status switch
+    {
+        CctvArchiveStatus.Aktif => "cc-c-online",
+        CctvArchiveStatus.Menunggu or CctvArchiveStatus.Kedaluwarsa or CctvArchiveStatus.TidakDidukung => "cc-c-warn",
+        _ => "cc-c-unknown"
+    };
+
+    private void Toast(string pesan)
+    {
+        toastCts?.Cancel();
+        toastCts = new CancellationTokenSource();
+        var token = toastCts.Token;
+        toast = pesan;
+        StateHasChanged();
+
+        _ = Task.Delay(3500, token).ContinueWith(t =>
+        {
+            if (t.IsCanceled) return;
+            toast = null;
+            InvokeAsync(StateHasChanged);
+        }, TaskScheduler.Default);
+    }
+
+    public void Dispose() => toastCts?.Cancel();
+}

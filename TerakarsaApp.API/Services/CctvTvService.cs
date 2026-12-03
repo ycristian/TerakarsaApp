@@ -65,7 +65,8 @@ public class CctvTvService
         public List<CameraRow> Cameras { get; } = new();
     }
 
-    public record CameraRow(int CameraId, string Name, string? Area, string MtxPath);
+    // Prompt 102: Fisheye = pengaturan yang berlaku (null = kamera biasa).
+    public record CameraRow(int CameraId, string Name, string? Area, string MtxPath, CctvFisheyeConfig? Fisheye = null);
 
     private class RegisterRow
     {
@@ -141,7 +142,8 @@ public class CctvTvService
                         reader.GetInt32(reader.GetOrdinal("CameraId")),
                         reader.GetString(reader.GetOrdinal("Name")),
                         Str(reader, "Area"),
-                        reader.GetString(reader.GetOrdinal("MtxPath"))));
+                        reader.GetString(reader.GetOrdinal("MtxPath")),
+                        CctvFisheye.Effective(Str(reader, "LensType"), Str(reader, "FisheyeJson"))));
                 }
             }
 
@@ -180,7 +182,11 @@ public class CctvTvService
           .Append(row.PreloadNext ? '1' : '0').Append('|').Append(row.StreamMode).Append('|')
           .Append(row.Mosaic ? '1' : '0');
         foreach (var c in row.Cameras)
+        {
             sb.Append('|').Append(c.CameraId.ToString(CultureInfo.InvariantCulture)).Append(':').Append(c.Name);
+            // Prompt 102: jenis lensa / arah fisheye berubah -> TV menyusun ulang (pelurusan ikut baru).
+            if (c.Fisheye is not null) sb.Append(":fe=").Append(CctvFisheye.Serialize(c.Fisheye));
+        }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())))[..16];
     }

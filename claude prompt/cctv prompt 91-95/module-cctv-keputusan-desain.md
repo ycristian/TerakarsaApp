@@ -65,6 +65,40 @@ melompat ke rekaman saat sebuah transaksi (scan) terjadi.
      delete); `mediamtx.yml` tinggal berisi setting umum. IP kamera dipakai membentuk source,
      bukan lagi data inventaris saja.
 
+## Keputusan owner — lokasi rekaman per kamera (Prompt 103, 1 Des 2026)
+
+Server TKA001 punya dua HDD khusus rekaman (`G:` "Backup1-3TB" 2,72 TB, `E:` "Backup2-1TB"
+931 GB); rekaman masa testing di `D:\rekaman` (SSD).
+
+| Hal | Keputusan |
+|---|---|
+| Dua HDD | **Tidak digabung.** Tetap dua drive terpisah. |
+| Pembagian kamera | **Manual per kamera** (mis. 5 dari 30 kamera ke drive 1 TB). Tidak ada saran/otomatis berdasarkan sisa ruang. |
+| Daftar lokasi rekaman | Diatur dari **halaman di Terakarsa** (tab "Lokasi rekaman"), bukan diketik bebas per kamera. |
+| Siapa boleh mengatur | **Owner saja** — module `CCTV_KODE` yang sudah ada (tanpa module baru). |
+| Rekaman lama saat kamera dipindah | **Tetap bisa diputar** dari Playback, lalu terhapus sendiri setelah masa simpan habis. File tidak dipindahkan. |
+| Info disk | Tampilkan **sisa ruang** dan **kesehatan disk** (status, suhu, jam nyala, error). |
+
+Akibat teknisnya: recordPath per kamera dikirim Terakarsa ke MediaMTX lewat API (`mediamtx.yml` tidak
+disentuh). Folder kamera lama diganti nama `<path>_arsip<N>` dan didaftarkan sebagai path arsip
+(tanpa source, `record: false`) sehingga MediaMTX sendiri yang melayani playback dan menghapusnya.
+API hanya boleh membuat folder induk lokasi, mengganti nama folder kamera jadi folder arsip, menghapus
+folder arsip yang sudah kosong, dan membaca sisa ruang — tidak pernah membaca/menyalin/memindah/menghapus
+file rekaman. Kesehatan disk dibaca dari file JSON hasil script `tools/cctv/disk-health.ps1` (Task
+Scheduler, SYSTEM), karena API (app pool IIS) bukan admin.
+
+### Tambahan A — statistik rekaman & masa simpan per kamera (1 Des 2026, 16.45)
+
+| Hal | Keputusan |
+|---|---|
+| Info rekaman | Tampilkan **per kamera**: rekaman tersimpan berapa hari ke belakang dan berapa besar (MB/GB). |
+| Masa simpan | Owner bisa **mengatur berapa hari** rekaman disimpan, **per kamera** (kosong = bawaan server). |
+| Beban server | Tidak boleh memberatkan: dihitung berkala di belakang layar (sekali per jam), bukan saat halaman dibuka. |
+| Hak akses | Angka statistik boleh dilihat semua pemilik module `CCTV`. Mengubah masa simpan hanya `CCTV_KODE`. |
+
+Pelonggaran aturan folder: API boleh membaca **nama, ukuran, dan waktu** file rekaman untuk statistik
+(isi file tetap tidak pernah dibuka).
+
 ## Di luar versi pertama
 
 Peta pabrik (denah + titik kamera), pembatasan kamera per user/area, notifikasi

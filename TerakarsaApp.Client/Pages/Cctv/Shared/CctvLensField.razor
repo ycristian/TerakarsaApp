@@ -1,0 +1,62 @@
+@using TerakarsaApp.Shared.Cctv
+
+@* Prompt 102: "Jenis lensa" (Biasa / Fisheye 360 plafon) + tombol "Atur 5 arah" -- dipakai form Kamera
+   (/cctv/kamera) dan popup Ubah kamera (Live). Jenis lensa ikut tombol Simpan form; arah 5 potongan
+   disimpan langsung dari dialog Atur 5 arah (butuh kamera yang sudah tersimpan sebagai Fisheye). *@
+
+<div class="cc-field">
+    <label class="cc-label" for="@($"{IdPrefix}-lensa")">Jenis lensa</label>
+    <select id="@($"{IdPrefix}-lensa")" class="cc-sel" value="@Value" @onchange="Ganti">
+        <option value="@CctvLensType.Normal">Biasa</option>
+        <option value="@CctvLensType.Fisheye">Fisheye 360 (plafon)</option>
+    </select>
+    @if (CctvLensType.IsFisheye(Value))
+    {
+        <div class="cc-hint">Gambar bulat ditampilkan sebagai 5 arah lurus (2 atas, 3 bawah) di Live, Playback, dan TV. Rekaman tetap utuh.</div>
+        @if (CameraId is int id && CctvLensType.IsFisheye(SavedLensType))
+        {
+            <div class="cc-row" style="gap:8px">
+                <button type="button" class="cc-btn" @onclick="() => setupOpen = true">Atur 5 arah</button>
+                <span class="cc-sub" style="margin:0">@(FisheyeIsDefault ? "Arah: bawaan" : "Arah: sudah diatur")</span>
+            </div>
+            @if (setupOpen)
+            {
+                <CctvFisheyeSetup CameraId="id" CameraName="@CameraName" Config="Fisheye" OnClose="TutupSetup" />
+            }
+        }
+        else
+        {
+            <div class="cc-hint">Simpan kamera dengan jenis lensa Fisheye dulu, lalu buka lagi untuk "Atur 5 arah".</div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public string IdPrefix { get; set; } = "l";
+    [Parameter] public string Value { get; set; } = CctvLensType.Normal;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    // kamera tersimpan (null = tambah baru) + jenis lensa yang tersimpan di DB
+    [Parameter] public int? CameraId { get; set; }
+    [Parameter] public string? SavedLensType { get; set; }
+    [Parameter] public string CameraName { get; set; } = string.Empty;
+    [Parameter] public CctvFisheyeConfig? Fisheye { get; set; }
+    [Parameter] public bool FisheyeIsDefault { get; set; } = true;
+    // arah baru tersimpan
+    [Parameter] public EventCallback<CctvFisheyeConfig> OnFisheyeSaved { get; set; }
+
+    private bool setupOpen;
+
+    private Task Ganti(ChangeEventArgs e)
+    {
+        var v = CctvLensType.IsFisheye(e.Value?.ToString()) ? CctvLensType.Fisheye : CctvLensType.Normal;
+        Value = v;
+        return ValueChanged.InvokeAsync(v);
+    }
+
+    private async Task TutupSetup(CctvFisheyeConfig? saved)
+    {
+        setupOpen = false;
+        if (saved is not null) await OnFisheyeSaved.InvokeAsync(saved);
+    }
+}

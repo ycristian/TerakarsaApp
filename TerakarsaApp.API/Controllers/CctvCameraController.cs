@@ -40,11 +40,13 @@ public class CctvCameraController : ControllerBase
     {
         var detail = await _cameraService.GetByIdAsync(id, ct);
         if (detail is null) return NotFound();
+        detail.DefaultRetentionHours = await _cameraService.DefaultRetentionHoursAsync(ct);   // Tambahan A
+        detail.VideoCodec = await _cameraService.GetVideoCodecAsync(detail.MtxPath, ct);          // Prompt 105
         return Ok(detail);
     }
 
     // Prompt 92: token stream pendek untuk satu kamera hidup (dipakai rute proxy ?t=).
-    // live=true (grid Live): path ubahan H264 "<path>_h264" dipakai kalau siap (kamera H265).
+    // live=true (grid Live): path ubahan H264 "<path>_h264" dipakai kalau transcode hidup & siap (Prompt 105).
     // Tanpa live (playback/rekaman): selalu path kamera.
     [HttpGet("{id:int}/stream-token")]
     public async Task<IActionResult> StreamToken(int id, [FromQuery] bool live = false, CancellationToken ct = default)
@@ -52,7 +54,7 @@ public class CctvCameraController : ControllerBase
         var cam = await _cameraService.GetPathAsync(id, ct);
         if (cam is null) return NotFound("Kamera tidak ditemukan.");
 
-        var path = live ? await _cameraService.GetLivePathAsync(cam.Value.MtxPath, ct) : cam.Value.MtxPath;
+        var path = live ? await _cameraService.GetLivePathAsync(cam.Value.MtxPath, cam.Value.TranscodeH264, ct) : cam.Value.MtxPath;
         var (token, expiresAt) = _tokens.Create(path, CurrentUserId);
         return Ok(new CctvStreamTokenDto
         {
@@ -82,10 +84,21 @@ public class CctvCameraController : ControllerBase
 
     private bool BolehIsiKode => User.HasClaim("module", KodeModule);
 
+    // Prompt 103: lokasi rekaman juga hanya owner (module CCTV_KODE, keputusan owner 1 Des 2026).
+    private const string TanpaHakLokasi = "Hanya pemilik module \"CCTV — kode kamera\" yang boleh mengubah lokasi rekaman.";
+    private const string TanpaHakMasaSimpan = "Hanya pemilik module \"CCTV — kode kamera\" yang boleh mengubah masa simpan rekaman.";
+    private const string MasaSimpanTidakValid = "Masa simpan harus 1 sampai 365 hari (kosong = bawaan server).";
+
+    // Tambahan A: null = tidak diubah, 0 = bawaan server, 1-365 = hari.
+    private static bool MasaSimpanValid(int? hari) => hari is null || hari == 0 || hari is >= CctvRetention.MinDays and <= CctvRetention.MaxDays;
+
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CctvCameraSaveRequest request)
     {
         if (request.HasCredential && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakKode);
+        if (request.StorageId.HasValue && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakLokasi);
+        if (request.RetentionDays.HasValue && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakMasaSimpan);
+        if (!MasaSimpanValid(request.RetentionDays)) return BadRequest(MasaSimpanTidakValid);
         return await Hasil(_cameraService.CreateAsync(request, CurrentUserId));
     }
 
@@ -93,6 +106,9 @@ public class CctvCameraController : ControllerBase
     public async Task<IActionResult> Update(int id, [FromBody] CctvCameraSaveRequest request)
     {
         if (request.HasCredential && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakKode);
+        if (request.StorageId.HasValue && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakLokasi);
+        if (request.RetentionDays.HasValue && !BolehIsiKode) return StatusCode(StatusCodes.Status403Forbidden, TanpaHakMasaSimpan);
+        if (!MasaSimpanValid(request.RetentionDays)) return BadRequest(MasaSimpanTidakValid);
         return await Hasil(_cameraService.UpdateAsync(id, request, CurrentUserId));
     }
 
@@ -107,9 +123,36 @@ public class CctvCameraController : ControllerBase
         return Ok(result);
     }
 
+    // Prompt 103 Tambahan A: atur masa simpan banyak kamera sekaligus. Butuh CCTV DAN CCTV_KODE.
+    [HttpPut("retention")]
+    [RequireModule(KodeModule)]
+    public async Task<IActionResult> SetRetention([FromBody] CctvCameraRetentionRequest request)
+    {
+        if (!MasaSimpanValid(request.RetentionDays)) return BadRequest(MasaSimpanTidakValid);
+        var (success, error, changed) = await _cameraService.SetRetentionAsync(request, CurrentUserId);
+        if (!success) return BadRequest(error);
+        return Ok(new CctvCameraStorageMoveResultDto { Changed = changed });
+    }
+
+    // Prompt 103: pindahkan lokasi rekaman banyak kamera sekaligus. Butuh CCTV (controller) DAN CCTV_KODE.
+    [HttpPut("storage")]
+    [RequireModule(KodeModule)]
+    public async Task<IActionResult> SetStorage([FromBody] CctvCameraStorageMoveRequest request)
+    {
+        var (success, error, changed) = await _cameraService.SetStorageAsync(request, CurrentUserId);
+        if (!success) return BadRequest(error);
+        return Ok(new CctvCameraStorageMoveResultDto { Changed = changed });
+    }
+
     [HttpDelete("{id:int}")]
     public Task<IActionResult> Delete(int id)
         => Hasil(_cameraService.DeleteAsync(id, CurrentUserId));
+
+    // Prompt 102: arah 5 potongan kamera fisheye ("Atur 5 arah"). Hak akses = hak edit kamera (module CCTV).
+    // Config null = kembalikan ke bawaan. Isi tidak valid -> 400 dengan pesan Indonesia.
+    [HttpPut("{id:int}/fisheye")]
+    public Task<IActionResult> SetFisheye(int id, [FromBody] CctvFisheyeSaveRequest? request)
+        => Hasil(_cameraService.SetFisheyeAsync(id, request?.FisheyeJson, CurrentUserId));
 
     [HttpPut("{id:int}/links")]
     public Task<IActionResult> SetLinks(int id, [FromBody] CctvCameraLinksRequest request)

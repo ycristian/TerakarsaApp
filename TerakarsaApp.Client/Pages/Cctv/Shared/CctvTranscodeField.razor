@@ -1,0 +1,35 @@
+@using TerakarsaApp.Shared.Cctv
+
+@* Prompt 105: "Transcode ke H.264" di form Ubah Kamera (halaman Kamera & popup Live). Codec = yang sedang
+   diterima server rekaman (MediaMTX). Perintah ffmpeg dibentuk & dipasang API; rekaman tidak berubah. *@
+
+<div class="cc-field">
+    <span class="cc-label">Transcode live ke H.264</span>
+    <label class="cc-check">
+        <input id="@($"{IdPrefix}-transcode")" type="checkbox" checked="@Value" @onchange="Ganti" /> Ya, ubah video live ke H.264 di server
+    </label>
+    <div class="cc-hint">Codec kamera sekarang: @CctvVideoCodec.Text(VideoCodec). Hanya untuk kamera H.265 — memakai CPU server terus-menerus. Rekaman tetap asli. Video terputus beberapa detik saat diganti.</div>
+    @if (CctvVideoCodec.IsH265(VideoCodec) && !Value)
+    {
+        <div class="cc-hint cc-c-warn">@PeringatanH265</div>
+    }
+    else if (Value && VideoCodec == "H264")
+    {
+        <div class="cc-hint cc-c-warn">Kamera sudah H.264 — transcode tidak diperlukan, matikan supaya CPU server tidak terpakai.</div>
+    }
+</div>
+
+@code {
+    public const string PeringatanH265 = "H.265 — tidak tampil di browser, aktifkan transcode atau ganti ke H.264 di app EZVIZ";
+
+    [Parameter] public string IdPrefix { get; set; } = "t";
+    [Parameter] public bool Value { get; set; }
+    [Parameter] public EventCallback<bool> ValueChanged { get; set; }
+    [Parameter] public string? VideoCodec { get; set; }
+
+    private Task Ganti(ChangeEventArgs e)
+    {
+        Value = e.Value is true;
+        return ValueChanged.InvokeAsync(Value);
+    }
+}

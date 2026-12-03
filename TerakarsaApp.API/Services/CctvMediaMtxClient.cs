@@ -45,6 +45,13 @@ public class CctvOptions
     // sinkron + penerapan langsung saat simpan/hapus). Dev (DB produksi) = false.
     public bool PathSyncEnabled { get; set; } = true;
 
+    // Prompt 103: file JSON kesehatan disk hasil tools/cctv/disk-health.ps1 (Task Scheduler, SYSTEM,
+    // tiap 15 menit). API hanya membaca. Kosong / tidak ada = "data kesehatan belum ada".
+    public string DiskHealthFile { get; set; } = string.Empty;
+
+    // Prompt 103 Tambahan A: interval (menit) hitung statistik rekaman per kamera (nama/ukuran/waktu file).
+    public int RecordingStatsMinutes { get; set; } = 60;
+
     // Prompt 98: jaringan pabrik untuk TV CCTV (dalam/luar pabrik). Null/kosong = bawaan
     // CctvTvNetworkResolver.DefaultLanCidrs. Sengaja tanpa nilai awal di sini: binder konfigurasi
     // MENAMBAHKAN isi appsettings ke array yang sudah terisi, bukan menggantinya.
@@ -60,6 +67,14 @@ public class CctvOptions
     public string MosaicVideoArgs { get; set; } =
         "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -b:v 3M -maxrate 3M -bufsize 6M -g 30";
     public int MosaicFps { get; set; } = 15;
+
+    // Prompt 105: transcode live H.265 -> H.264 ("<path>_h264", lihat CctvTranscode). Memakai ffmpeg &
+    // alamat RTSP lokal yang sama dengan mosaik (MosaicFfmpeg, MosaicRtspBaseUrl).
+    // Lebar maksimum hasil (px); gambar lebih kecil tidak diperbesar, rasio tetap.
+    public int TranscodeMaxWidth { get; set; } = 1280;
+    // Argumen encoder, WAJIB tanpa B-frame. Ganti ke encoder hardware HANYA setelah terbukti jalan di server.
+    public string TranscodeVideoArgs { get; set; } =
+        "-c:v libx264 -preset ultrafast -tune zerolatency -profile:v main -g 30 -bf 0 -b:v 1500k -maxrate 2000k -bufsize 2000k";
 
     public static void ApplyFallbackHost(CctvOptions o, ILogger logger)
     {
@@ -117,6 +132,17 @@ public enum CctvMtxCallOutcome { Ok, NotFound, Unreachable, Failed }
 // Source berisi kredensial kamera -- JANGAN di-log / diserialisasi. ToString() disamarkan.
 public record CctvMtxSourceResult(CctvMtxCallOutcome Outcome, string? Source, int? StatusCode = null)
 {
+    // Prompt 103: setting rekaman path yang berlaku (dari respons GET yang sama -- tanpa panggilan tambahan).
+    public string? RecordPath { get; init; }
+    public string? RecordFormat { get; init; }
+    public string? RecordDeleteAfter { get; init; }   // apa adanya, mis. "24h0m0s"
+    // Prompt 105: perintah saat stream tersedia. RunOnReady = nama lama field yang sama; null = field tidak
+    // ada di path itu. Kalau ada, MediaMTX memakai nilainya dan MENGABAIKAN runOnAvailable.
+    public string? RunOnAvailable { get; init; }
+    public bool RunOnAvailableRestart { get; init; }
+    public string? RunOnReady { get; init; }
+    public bool HasRunOnReadyRestart { get; init; }   // sama: kalau ada, mengalahkan runOnAvailableRestart
+
     public override string ToString() => $"{Outcome} (status {StatusCode})";
 }
 
@@ -222,6 +248,9 @@ public class CctvMediaMtxClient
         {
             using var resp = await _http.GetAsync(url, ct);
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return (true, spans);
+            // Prompt 103 (diuji MediaMTX v1.21.4): path yang tidak ada di konfigurasi dijawab 400
+            // "path '...' is not configured" -- mis. path arsip sesaat setelah MediaMTX restart -> tanpa rekaman.
+            if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest) return (true, spans);
             resp.EnsureSuccessStatusCode();
 
             await using var stream = await resp.Content.ReadAsStreamAsync(ct);
@@ -287,11 +316,30 @@ public class CctvMediaMtxClient
 
             await using var stream = await resp.Content.ReadAsStreamAsync(ct);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-            var source = doc.RootElement.ValueKind == JsonValueKind.Object
-                         && doc.RootElement.TryGetProperty("source", out var s) && s.ValueKind == JsonValueKind.String
-                ? s.GetString()
-                : null;
-            return new(CctvMtxCallOutcome.Ok, source);
+            var root = doc.RootElement;
+            string? Teks(string name) =>
+                root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v)
+                    ? v.ValueKind switch
+                    {
+                        JsonValueKind.String => v.GetString(),
+                        JsonValueKind.Number => v.GetRawText(),
+                        _ => null
+                    }
+                    : null;
+
+            return new(CctvMtxCallOutcome.Ok, Teks("source"))
+            {
+                RecordPath = Teks("recordPath"),
+                RecordFormat = Teks("recordFormat"),
+                RecordDeleteAfter = Teks("recordDeleteAfter"),
+                RunOnAvailable = Teks("runOnAvailable"),        // Prompt 105
+                RunOnAvailableRestart = root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("runOnAvailableRestart", out var rr) && rr.ValueKind == JsonValueKind.True,
+                RunOnReady = Teks("runOnReady"),
+                HasRunOnReadyRestart = root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("runOnReadyRestart", out var rrr)
+                    && rrr.ValueKind is JsonValueKind.True or JsonValueKind.False
+            };
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -310,6 +358,30 @@ public class CctvMediaMtxClient
             using var req = new HttpRequestMessage(HttpMethod.Patch, url)
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { source }), Encoding.UTF8, "application/json")
+            };
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+
+            if (resp.StatusCode == HttpStatusCode.NotFound) return CctvMtxCallOutcome.NotFound;
+            return resp.IsSuccessStatusCode ? CctvMtxCallOutcome.Ok : CctvMtxCallOutcome.Failed;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return CctvMtxCallOutcome.Unreachable;
+        }
+    }
+
+    // Prompt 103: PATCH beberapa field sekaligus (mis. { "source": ..., "recordPath": ... }) -> satu kali
+    // path dimuat ulang. Body bisa berisi kredensial -- method ini TIDAK menulis log.
+    public async Task<CctvMtxCallOutcome> PatchPathAsync(string path, System.Text.Json.Nodes.JsonObject body, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/config/paths/patch/{Uri.EscapeDataString(path)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Patch, url)
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
             };
             TambahAuthApi(req);
             using var resp = await _http.SendAsync(req, ct);
@@ -382,6 +454,28 @@ public class CctvMediaMtxClient
         {
             if (ct.IsCancellationRequested) throw;
             return false;
+        }
+    }
+
+    // Prompt 105: codec video yang sedang diterima path (tracks). Null = path tidak aktif / tidak terjangkau.
+    public async Task<string?> GetVideoCodecAsync(string name, CancellationToken ct = default)
+    {
+        var url = $"{_options.MtxApiBaseUrl.TrimEnd('/')}/v3/paths/get/{Uri.EscapeDataString(name)}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            TambahAuthApi(req);
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            return BacaCodecVideo(doc.RootElement);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return null;
         }
     }
 

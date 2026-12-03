@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Uji frame Prompt 102</title>
+<style>
+body { margin: 0; background: #fff; font: 13px sans-serif; color: #111; }
+.row { display: flex; gap: 16px; padding: 12px; align-items: flex-start; }
+.col { display: flex; flex-direction: column; gap: 6px; }
+#box { position: relative; width: 640px; height: 360px; background: #11161C; }
+#box video { width: 100%; height: 100%; object-fit: contain; display: block; }
+#src, #cpu { display: block; }
+#hasil { padding: 0 12px; font-weight: bold; }
+</style></head>
+<body>
+<div class="row">
+  <div class="col"><div>Frame uji fisheye sintetis (768×768, lensa 180°)</div><canvas id="src" width="768" height="768" style="width:360px;height:360px"></canvas></div>
+  <div class="col"><div>Browser: canvas WebGL cctvFisheye.js (tangkapan)</div><img id="snap" width="640" height="360"></div>
+</div>
+<div class="row">
+  <div class="col" style="width:360px"><div>Bawaan: pan 0/72/144/216/288, tilt 45, fov 75.<br>Warna = arah keliling (pan), garis gelap = tiap 10° tilt, garis putih = tiap 30° pan. Lantai (tilt 0) di tengah lingkaran.</div></div>
+  <div class="col"><div>Server: tiruan CPU filter v360 (yaw/pitch/roll dari CctvFisheyeFilter, susunan sel 640×360)</div><canvas id="cpu" width="640" height="360"></canvas></div>
+</div>
+<div id="hasil">menunggu...</div>
+<div id="box"><video id="vid" muted playsinline></video></div>
+<script src="file:///D:/Projects/TerakarsaApp/TerakarsaApp.Client/wwwroot/js/cctvFisheye.js"></script>
+<script>
+(function () {
+  var DEG = Math.PI / 180, S = 768;
+  // ---- frame sintetis: equidistant 180 derajat, pusat di tengah, r = setengah lebar ----
+  function warnaArah(x, y, z) {
+    var th = Math.acos(Math.max(-1, Math.min(1, z))) / DEG;      // tilt
+    var pan = (Math.atan2(y, x) / DEG + 360) % 360;
+    var hue = pan;
+    var lum = 55;
+    if (Math.abs(((th + 5) % 10) - 5) < 0.6) lum = 20;              // garis tilt tiap 10 derajat
+    if (Math.abs(((pan + 15) % 30) - 15) < 0.8 * (1 + 40 / (th + 1))) lum = 92;   // garis pan tiap 30
+    return hslRgb(hue, 85, lum);
+  }
+  function hslRgb(h, s, l) {
+    s /= 100; l /= 100;
+    var k = function (n) { return (n + h / 30) % 12; }, a = s * Math.min(l, 1 - l);
+    var f = function (n) { return l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1))); };
+    return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
+  }
+  var src = document.getElementById('src'), sc = src.getContext('2d');
+  var img = sc.createImageData(S, S);
+  for (var py = 0; py < S; py++) for (var px = 0; px < S; px++) {
+    var u = (px + 0.5) / S - 0.5, v = (py + 0.5) / S - 0.5;
+    var rr = Math.hypot(u, v) / 0.5, o = (py * S + px) * 4;
+    if (rr > 1) { img.data[o + 3] = 255; continue; }
+    var th = rr * 90 * DEG, ph = Math.atan2(v, u);
+    var c = warnaArah(Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th));
+    img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+  }
+  sc.putImageData(img, 0, 0);
+  var srcPix = img.data;
+
+  var cfg = { cx: 0.5, cy: 0.5, r: 0.5, fov: 180, views: [0, 72, 144, 216, 288].map(function (p) { return { pan: p, tilt: 45, fov: 75 }; }) };
+
+  // ---- tiruan v360: Rotation() C# + flat_to_xyz + rotate + xyz_to_fisheye ----
+  function rotation(v) {
+    var p = v.pan * DEG, t = v.tilt * DEG, sp = Math.sin(p), cp = Math.cos(p), st = Math.sin(t), ct = Math.cos(t);
+    var m00 = -sp, m10 = cp, m20 = 0, m11 = -ct * sp, m02 = st * cp, m12 = st * sp, m22 = ct;
+    var pitch = Math.asin(Math.max(-1, Math.min(1, -m12))), yaw, roll;
+    if (Math.abs(Math.cos(pitch)) > 1e-6) { yaw = Math.atan2(m02, m22); roll = Math.atan2(m10, m11); }
+    else { roll = 0; yaw = Math.atan2(-m20, m00); }
+    return [yaw, pitch, roll];
+  }
+  function mul(a, b) { return [a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3], a[1]*b[0]+a[0]*b[1]+a[2]*b[3]-a[3]*b[2], a[2]*b[0]+a[0]*b[2]+a[3]*b[1]-a[1]*b[3], a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1]]; }
+  function sample(u, v) {   // bilinear (interp=line)
+    var x = u * (S - 1), y = v * (S - 1);
+    var x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, out = [0, 0, 0];
+    for (var j = 0; j < 2; j++) for (var i = 0; i < 2; i++) {
+      var xx = Math.min(S - 1, Math.max(0, x0 + i)), yy = Math.min(S - 1, Math.max(0, y0 + j));
+      var w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), o = (yy * S + xx) * 4;
+      out[0] += srcPix[o] * w; out[1] += srcPix[o + 1] * w; out[2] += srcPix[o + 2] * w;
+    }
+    return out;
+  }
+  var cells = [[0,0,320,198,0,0],[320,0,320,198,2,0],[0,198,214,162,0,2],[214,198,212,162,2,2],[426,198,214,162,2,2]];
+  var cpu = document.getElementById('cpu'), cc = cpu.getContext('2d'), ci = cc.createImageData(640, 360);
+  for (var q = 0; q < ci.data.length; q += 4) ci.data[q + 3] = 255;
+  cells.forEach(function (c, k) {
+    var view = cfg.views[k], w = c[2] - c[4], h = c[3] - c[5];
+    var ypr = rotation(view), hf = view.fov * DEG, vf = 2 * Math.atan(Math.tan(hf / 2) * h / w);
+    var qy = [Math.cos(ypr[0] / 2), 0, Math.sin(ypr[0] / 2), 0], qp = [Math.cos(ypr[1] / 2), Math.sin(ypr[1] / 2), 0, 0], qr = [Math.cos(ypr[2] / 2), 0, 0, Math.sin(ypr[2] / 2)];
+    var qq = mul(mul(mul([1, 0, 0, 0], qy), qp), qr), qc = [qq[0], -qq[1], -qq[2], -qq[3]];
+    for (var j = 0; j < h; j++) for (var i = 0; i < w; i++) {
+      var lx = Math.tan(hf / 2) * ((2 * i + 1) / w - 1), ly = Math.tan(vf / 2) * ((2 * j + 1) / h - 1);
+      var n = Math.hypot(lx, ly, 1), r = mul(mul(qq, [0, lx / n, ly / n, 1 / n]), qc);
+      var hh = Math.hypot(r[1], r[2]), lh = hh > 0 ? hh : 1, phi = Math.atan2(hh, r[3]) / Math.PI;
+      var uf = r[1] / lh * phi / (cfg.fov / 180), vfx = r[2] / lh * phi / (cfg.fov / 180);
+      var o = ((c[1] + c[5] + j) * 640 + (c[0] + c[4] + i)) * 4, col = [0, 0, 0];
+      if (Math.hypot(uf, vfx) <= 0.5) col = sample(uf + 0.5, vfx + 0.5);
+      ci.data[o] = col[0]; ci.data[o + 1] = col[1]; ci.data[o + 2] = col[2];
+    }
+  });
+  cc.putImageData(ci, 0, 0);
+
+  // ---- browser: video dari frame sintetis -> cctvFisheye.js ----
+  var vid = document.getElementById('vid');
+  vid.srcObject = src.captureStream(10);
+  setInterval(function () { sc.putImageData(img, 0, 0); }, 100);   // frame baru terus
+  vid.play();
+  var ok = window.cctvFisheye.attach('vid', cfg, { interactive: false });
+  var tries = 0;
+  (function tunggu() {
+    tries++;
+    if (vid.readyState < 2 && tries < 100) { setTimeout(tunggu, 50); return; }
+    var url = window.cctvFisheye.snapshot('vid');
+    var hasil = document.getElementById('hasil');
+    if (!url) { hasil.textContent = 'WebGL: attach=' + ok + ', snapshot gagal'; return; }
+    var im = document.getElementById('snap');
+    im.onload = function () {
+      // bandingkan per potongan di koordinat ternormal (tata letak browser & server beda 1-2 px garis pemisah)
+      var t = document.createElement('canvas'); t.width = 640; t.height = 360;
+      var tc = t.getContext('2d'); tc.drawImage(im, 0, 0); var bp = tc.getImageData(0, 0, 640, 360).data;
+      var g = 2, th = Math.round(360 * 0.55), by = th + g, bh = 360 - by, w2 = Math.floor((640 - g) / 2), w3 = Math.floor((640 - 2 * g) / 3);
+      var br = [[0,0,w2,th],[w2+g,0,640-w2-g,th],[0,by,w3,bh],[w3+g,by,w3,bh],[2*(w3+g),by,640-2*(w3+g),bh]];
+      var tot = 0, n = 0, maks = 0, per = [];
+      cells.forEach(function (c, k) {
+        var b = br[k], s = 0, m = 0;
+        for (var a = 0.05; a < 0.96; a += 0.05) for (var d = 0.05; d < 0.96; d += 0.05) {
+          var bx = Math.floor(b[0] + a * b[2]), byy = Math.floor(b[1] + d * b[3]);
+          var sx = Math.floor(c[0] + c[4] + a * (c[2] - c[4])), sy = Math.floor(c[1] + c[5] + d * (c[3] - c[5]));
+          var o1 = (byy * 640 + bx) * 4, o2 = (sy * 640 + sx) * 4;
+          var diff = (Math.abs(bp[o1] - ci.data[o2]) + Math.abs(bp[o1 + 1] - ci.data[o2 + 1]) + Math.abs(bp[o1 + 2] - ci.data[o2 + 2])) / 3;
+          s += diff; m++; if (diff > maks) maks = diff;
+        }
+        per.push((s / m).toFixed(1)); tot += s; n += m;
+      });
+      hasil.textContent = 'Selisih rata-rata warna (0-255) per potongan 1..5: ' + per.join(' / ') +
+        ' · keseluruhan ' + (tot / n).toFixed(2) + ' · titik uji ' + n + ' · WebGL ' + (ok ? 'aktif' : 'TIDAK');
+      document.title = 'SELESAI ' + (tot / n).toFixed(2);
+    };
+    im.src = url;
+  })();
+})();
+</script>
+</body></html>

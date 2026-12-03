@@ -1,5 +1,5 @@
 /* =============================================================
-   TMOS - Module CCTV (Prompt 91-101) - Skema `cctv`
+   TMOS - Module CCTV (Prompt 91-105) - Skema `cctv`
    FILE CANONICAL untuk seluruh tabel schema cctv.
    Tabel schema dbo TIDAK disentuh dari file ini
    (sql/create_tables_tmos_final.sql tetap canonical untuk dbo).
@@ -15,6 +15,17 @@
       TIDAK BOLEH ada kolom kode dalam bentuk teks biasa. Terakarsa tetap hanya
       bicara ke MediaMTX (API), tidak pernah langsung ke kamera.
    5. Hanya MEMBACA dbo.resources & dbo.divisions (FK tautan).
+   6. (Prompt 102) Kamera fisheye (lens_type = FISHEYE) diluruskan HANYA saat ditampilkan
+      (browser / mosaik TV). Rekaman, source, dan path MediaMTX kamera tidak berubah.
+   7. (Prompt 103, keputusan owner 1 Des 2026) Lokasi rekaman per kamera (cctv.storages,
+      cctv.cameras.storage_id; NULL = bawaan server). recordPath dikirim ke MediaMTX lewat API --
+      mediamtx.yml tidak pernah dibaca / ditulis. Aturan lama "API tidak pernah menyentuh folder
+      rekaman" dilonggarkan HANYA untuk: membuat folder induk lokasi, mengganti nama folder kamera
+      menjadi folder arsip (<root>\<path>_arsip<N>), menghapus folder arsip yang SUDAH KOSONG,
+      membaca sisa ruang, dan (Tambahan A) membaca NAMA, UKURAN, dan WAKTU file untuk statistik
+      rekaman (hosted service, sekali per jam). API TIDAK BOLEH membuka isi, menyalin, memindahkan,
+      atau menghapus file rekaman. Menghapus rekaman tetap tugas MediaMTX (recordDeleteAfter;
+      Tambahan A: masa simpan per kamera cctv.cameras.retention_days, NULL = bawaan server).
 
    Idempotent: tiap objek dibungkus IF ... IS NULL / NOT EXISTS.
    ============================================================= */
@@ -26,6 +37,30 @@ GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'cctv')
     EXEC('CREATE SCHEMA cctv');
+GO
+
+-- ============ 0. LOKASI REKAMAN (Prompt 103) ============
+-- Satu baris = satu folder induk rekaman (mis. G:\rekaman). Dibuat sebelum cctv.cameras (FK).
+-- Lihat sql/cctv/alter_103_cctv_storage.sql.
+IF OBJECT_ID('cctv.storages','U') IS NULL
+CREATE TABLE cctv.storages(
+ storage_id int primary key identity(1,1),
+ name nvarchar(50) not null,                -- nama tampil, mis. "HDD 3 TB"
+ root_path nvarchar(200) not null,          -- folder induk absolut, mis. G:\rekaman (tanpa "\" penutup)
+ note nvarchar(200) null,
+ sort_order int not null constraint DF_cctv_storages_sort_order default 0,
+ created_at datetime2 not null default sysdatetime(),
+ created_by int not null,
+ updated_at datetime2 null,
+ updated_by int null,
+ deleted_at datetime2 null,
+ deleted_by int null,
+ constraint CK_cctv_storages_root_path check (root_path LIKE '[A-Za-z]:\_%' AND root_path NOT LIKE '%[%]%')
+);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_storages_root_path' AND object_id = OBJECT_ID('cctv.storages'))
+    CREATE UNIQUE INDEX UX_cctv_storages_root_path ON cctv.storages(root_path) WHERE deleted_at IS NULL;
 GO
 
 -- ============ 1. KAMERA ============
@@ -63,7 +98,24 @@ CREATE TABLE cctv.cameras(
  rtsp_secret varbinary(512) null,           -- kode verifikasi TERENKRIPSI (nonce + tag + ciphertext)
  rtsp_secret_updated_at datetime2 null,
  rtsp_secret_updated_by int null,
- mtx_extra_json nvarchar(max) null,         -- setting path MediaMTX selain source (hasil impor)
+ mtx_extra_json nvarchar(max) null,         -- setting path MediaMTX selain source (hasil impor; tanpa perintah transcode, Prompt 105)
+ -- Prompt 102: kamera 360 (fisheye plafon) -> ditampilkan 5 arah lurus. Rekaman tidak diubah.
+ lens_type varchar(10) not null
+   constraint DF_cctv_cameras_lens_type default 'NORMAL'
+   constraint CK_cctv_cameras_lens_type check (lens_type in ('NORMAL', 'FISHEYE')),
+ fisheye_json nvarchar(max) null            -- {"cx","cy","r","fov","views":[5 x {pan,tilt,fov}]}; NULL = bawaan
+   constraint CK_cctv_cameras_fisheye_json check (fisheye_json is null or isjson(fisheye_json) = 1),
+ -- Prompt 103: lokasi rekaman. NULL = ikut bawaan server (recordPath tidak disentuh).
+ storage_id int null
+   constraint FK_cctv_cameras_storages foreign key references cctv.storages(storage_id),
+ -- Prompt 103 Tambahan A: masa simpan (hari). NULL = ikut bawaan server (recordDeleteAfter tidak disentuh).
+ retention_days int null
+   constraint CK_cctv_cameras_retention_days check (retention_days between 1 and 365),
+ retention_updated_at datetime2 null,       -- terisi = pernah diatur Terakarsa
+ retention_updated_by int null,
+ -- Prompt 105: 1 = API memasang runOnAvailable (ffmpeg H.265 -> H.264, path "<path>_h264") untuk live view.
+ transcode_h264 bit not null
+   constraint DF_cctv_cameras_transcode_h264 default 0,
  created_at datetime2 not null default sysdatetime(),
  created_by int not null,
  updated_at datetime2 null,
@@ -116,8 +168,136 @@ IF COL_LENGTH('cctv.cameras', 'mtx_extra_json') IS NULL
     ALTER TABLE cctv.cameras ADD mtx_extra_json nvarchar(max) NULL;
 GO
 
+-- Prompt 102: database lama -- lihat juga sql/cctv/alter_102_cctv_fisheye.sql.
+IF COL_LENGTH('cctv.cameras', 'lens_type') IS NULL
+    ALTER TABLE cctv.cameras ADD lens_type varchar(10) NOT NULL
+        CONSTRAINT DF_cctv_cameras_lens_type DEFAULT 'NORMAL'
+        CONSTRAINT CK_cctv_cameras_lens_type CHECK (lens_type IN ('NORMAL', 'FISHEYE'));
+GO
+IF COL_LENGTH('cctv.cameras', 'fisheye_json') IS NULL
+    ALTER TABLE cctv.cameras ADD fisheye_json nvarchar(max) NULL;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = 'CK_cctv_cameras_fisheye_json' AND parent_object_id = OBJECT_ID('cctv.cameras'))
+    ALTER TABLE cctv.cameras ADD CONSTRAINT CK_cctv_cameras_fisheye_json
+        CHECK (fisheye_json IS NULL OR ISJSON(fisheye_json) = 1);
+GO
+
+-- Prompt 103: database lama -- lihat juga sql/cctv/alter_103_cctv_storage.sql.
+IF COL_LENGTH('cctv.cameras', 'storage_id') IS NULL
+    ALTER TABLE cctv.cameras ADD storage_id int NULL
+        CONSTRAINT FK_cctv_cameras_storages FOREIGN KEY REFERENCES cctv.storages(storage_id);
+GO
+IF COL_LENGTH('cctv.cameras', 'retention_days') IS NULL
+    ALTER TABLE cctv.cameras ADD retention_days int NULL
+        CONSTRAINT CK_cctv_cameras_retention_days CHECK (retention_days BETWEEN 1 AND 365);
+GO
+IF COL_LENGTH('cctv.cameras', 'retention_updated_at') IS NULL
+    ALTER TABLE cctv.cameras ADD retention_updated_at datetime2 NULL;
+GO
+IF COL_LENGTH('cctv.cameras', 'retention_updated_by') IS NULL
+    ALTER TABLE cctv.cameras ADD retention_updated_by int NULL;
+GO
+
+-- Prompt 105: database lama -- lihat juga sql/cctv/alter_105_cctv_transcode.sql (juga memindahkan
+-- perintah transcode lama dari mtx_extra_json).
+IF COL_LENGTH('cctv.cameras', 'transcode_h264') IS NULL
+    ALTER TABLE cctv.cameras ADD transcode_h264 bit NOT NULL
+        CONSTRAINT DF_cctv_cameras_transcode_h264 DEFAULT 0;
+GO
+
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_cameras_mtx_path' AND object_id = OBJECT_ID('cctv.cameras'))
     CREATE UNIQUE INDEX UX_cctv_cameras_mtx_path ON cctv.cameras(mtx_path) WHERE deleted_at IS NULL;
+GO
+
+-- ============ 1b. ARSIP REKAMAN LAMA (Prompt 103) ============
+-- Satu baris = satu perpindahan lokasi rekaman kamera yang folder lamanya berisi rekaman.
+-- Folder lama diganti nama <root>\<path>_arsip<N> dan didaftarkan ke MediaMTX sebagai path arsip
+-- (tanpa source, record: false) -> MediaMTX yang melayani playback & menghapus saat kedaluwarsa.
+-- Nama path arsip TIDAK PERNAH dikirim ke browser. Status: MENUNGGU | AKTIF | KEDALUWARSA |
+-- SELESAI | BATAL | TIDAK_DIDUKUNG (lihat sql/cctv/alter_103_cctv_storage.sql).
+IF OBJECT_ID('cctv.camera_archives','U') IS NULL
+CREATE TABLE cctv.camera_archives(
+ archive_id int primary key identity(1,1),
+ camera_id int not null
+   constraint FK_cctv_camera_archives_cameras foreign key references cctv.cameras(camera_id),
+ mtx_path nvarchar(50) not null,            -- path kamera saat pindah
+ archive_no int not null,                   -- N, urut per kamera
+ archive_path nvarchar(70) not null,        -- nama path arsip di MediaMTX: <mtx_path>_arsip<N>
+ record_path nvarchar(400) not null,        -- pola recordPath LAMA (masih memuat %path)
+ record_format varchar(10) null,
+ delete_after varchar(20) null,             -- recordDeleteAfter lama, apa adanya dari MediaMTX
+ source_folder nvarchar(400) null,
+ archive_folder nvarchar(400) null,         -- NULL kalau pola tidak didukung
+ from_storage_id int null                   -- NULL = bawaan server
+   constraint FK_cctv_camera_archives_from foreign key references cctv.storages(storage_id),
+ to_storage_id int null
+   constraint FK_cctv_camera_archives_to foreign key references cctv.storages(storage_id),
+ moved_at datetime2 not null,
+ expires_at datetime2 null,                 -- NULL = tanpa kedaluwarsa (recordDeleteAfter 0)
+ status varchar(15) not null
+   constraint DF_cctv_camera_archives_status default 'MENUNGGU'
+   constraint CK_cctv_camera_archives_status check (status in
+     ('MENUNGGU', 'AKTIF', 'KEDALUWARSA', 'SELESAI', 'BATAL', 'TIDAK_DIDUKUNG')),
+ last_error nvarchar(300) null,
+ cleaned_at datetime2 null,
+ -- Tambahan A: ukuran folder arsip (statistik per jam)
+ stats_bytes bigint null,
+ stats_files int null,
+ stats_at datetime2 null,
+ created_at datetime2 not null default sysdatetime(),
+ created_by int not null,
+ updated_at datetime2 null,
+ updated_by int null,
+ deleted_at datetime2 null,
+ deleted_by int null
+);
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_cctv_camera_archives_path' AND object_id = OBJECT_ID('cctv.camera_archives'))
+    CREATE UNIQUE INDEX UX_cctv_camera_archives_path ON cctv.camera_archives(archive_path) WHERE deleted_at IS NULL;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_cctv_camera_archives_camera' AND object_id = OBJECT_ID('cctv.camera_archives'))
+    CREATE INDEX IX_cctv_camera_archives_camera ON cctv.camera_archives(camera_id, archive_no)
+        INCLUDE (status, archive_path) WHERE deleted_at IS NULL;
+GO
+
+-- Tambahan A: database lama (tabel arsip dibuat sebelum statistik).
+IF COL_LENGTH('cctv.camera_archives', 'stats_bytes') IS NULL
+    ALTER TABLE cctv.camera_archives ADD stats_bytes bigint NULL;
+GO
+IF COL_LENGTH('cctv.camera_archives', 'stats_files') IS NULL
+    ALTER TABLE cctv.camera_archives ADD stats_files int NULL;
+GO
+IF COL_LENGTH('cctv.camera_archives', 'stats_at') IS NULL
+    ALTER TABLE cctv.camera_archives ADD stats_at datetime2 NULL;
+GO
+
+-- ============ 1c. STATISTIK REKAMAN PER KAMERA (Prompt 103 Tambahan A) ============
+-- Satu baris per kamera: folder kamera + folder arsip aktifnya. Dihitung hosted service API sekali per
+-- jam (Cctv:RecordingStatsMinutes) dari nama, ukuran, dan waktu file -- tidak saat halaman dibuka,
+-- tidak lewat /list playback MediaMTX. UI hanya membaca tabel ini.
+IF OBJECT_ID('cctv.camera_recording_stats','U') IS NULL
+CREATE TABLE cctv.camera_recording_stats(
+ camera_id int primary key
+   constraint FK_cctv_camera_recording_stats_cameras foreign key references cctv.cameras(camera_id),
+ total_bytes bigint not null constraint DF_cctv_camera_recording_stats_total_bytes default 0,   -- folder kamera + arsip
+ file_count int not null constraint DF_cctv_camera_recording_stats_file_count default 0,
+ archive_bytes bigint not null constraint DF_cctv_camera_recording_stats_archive_bytes default 0, -- bagian arsip dari total_bytes
+ archive_files int not null constraint DF_cctv_camera_recording_stats_archive_files default 0,
+ oldest_at datetime2 null,                  -- rekaman paling lama (WIB, dari nama file)
+ newest_at datetime2 null,
+ computed_at datetime2 not null,
+ is_stale bit not null constraint DF_cctv_camera_recording_stats_is_stale default 0,  -- folder tak terjangkau di putaran terakhir
+ last_error nvarchar(300) null,
+ created_at datetime2 not null default sysdatetime(),
+ created_by int not null,
+ updated_at datetime2 null,
+ updated_by int null,
+ deleted_at datetime2 null,
+ deleted_by int null
+);
 GO
 
 -- ============ 2. TAUTAN KAMERA -> PRODUKSI ============

@@ -32,6 +32,25 @@ public static class CctvQualitySyncStatus
     public const string KodeBelumDiisi = "KODE_BELUM_DIISI"; // tidak dikelola DAN path tidak ada di MediaMTX
     public const string KunciSalah = "KUNCI_SALAH";          // Cctv:CameraSecretKey kosong / salah -> tidak disentuh
     public const string IpTidakValid = "IP_TIDAK_VALID";     // kode ada, tetapi IP tidak bisa dipakai membentuk source
+    // Prompt 103: lokasi rekaman
+    public const string LokasiTidakTerjangkau = "LOKASI_TIDAK_TERJANGKAU"; // folder lokasi tujuan tidak ada / terkunci -> belum dipindah
+    public const string PolaRekamanTidakDidukung = "POLA_REKAMAN_TIDAK_DIDUKUNG"; // recordPath bawaan bukan <root>\%path\<pola>
+}
+
+// Prompt 105: codec video menurut MediaMTX ("H264", "H265", "MPEG-4 Video", ...).
+public static class CctvVideoCodec
+{
+    public static bool IsH265(string? codec) => codec is not null
+        && (codec.Contains("265", StringComparison.OrdinalIgnoreCase)
+            || codec.Contains("HEVC", StringComparison.OrdinalIgnoreCase));
+
+    public static string Text(string? codec) => codec switch
+    {
+        null or "" => "tidak diketahui",
+        "H264" => "H.264",
+        _ when IsH265(codec) => "H.265",
+        _ => codec
+    };
 }
 
 public class CctvCameraDto
@@ -58,7 +77,24 @@ public class CctvCameraDto
     public int RtspPort { get; set; } = 554;
     public int RtspChannel { get; set; } = 1;
 
+    // Prompt 103: lokasi rekaman. Null = bawaan server.
+    public int? StorageId { get; set; }
+    public string? StorageName { get; set; }
+
+    // Prompt 103 Tambahan A: masa simpan (hari; null = bawaan server) + statistik rekaman (null = belum dihitung).
+    public int? RetentionDays { get; set; }
+    public CctvRecordingStatsDto? Stats { get; set; }
+
+    // Prompt 105: live H.265 diubah server ke H.264 (path "<MtxPath>_h264").
+    public bool TranscodeH264 { get; set; }
+
     public bool IsMain => RecordQuality == CctvRecordQuality.Main;
+
+    // Prompt 102: jenis lensa (CctvLensType) + pengaturan fisheye yang berlaku (bawaan kalau fisheye_json
+    // kosong). Fisheye null = kamera biasa.
+    public string LensType { get; set; } = CctvLensType.Normal;
+    public CctvFisheyeConfig? Fisheye { get; set; }
+    public bool IsFisheye => CctvLensType.IsFisheye(LensType);
 
     // Dari MediaMTX (bukan dari SP).
     public string Status { get; set; } = CctvCameraStatus.Unknown;
@@ -69,9 +105,7 @@ public class CctvCameraDto
     public string? LivePath { get; set; }
 
     // H265 tidak bisa diputar di kebanyakan browser.
-    public bool IsH265 => VideoCodec is not null
-        && (VideoCodec.Contains("265", StringComparison.OrdinalIgnoreCase)
-            || VideoCodec.Contains("HEVC", StringComparison.OrdinalIgnoreCase));
+    public bool IsH265 => CctvVideoCodec.IsH265(VideoCodec);
 
     public string StationText
     {
@@ -93,6 +127,9 @@ public class CctvCameraListResponse
     // di konfigurasi MediaMTX. Null = belum ada tick penuh (atau MediaMTX tak terjangkau).
     public int? ManagedCount { get; set; }
     public int? ManagedInMtxCount { get; set; }
+
+    // Prompt 103 Tambahan A: masa simpan bawaan server (recordDeleteAfter pathdefaults, jam). Null = tidak terbaca.
+    public double? DefaultRetentionHours { get; set; }
 }
 
 public class CctvCameraLinkDto
@@ -122,6 +159,20 @@ public class CctvCameraDetailDto
     public int RtspPort { get; set; } = 554;
     public int RtspChannel { get; set; } = 1;
     public bool HasRtspSecret { get; set; }
+    // Prompt 102: lihat CctvCameraDto. FisheyeIsDefault = fisheye_json kosong (ikut bawaan).
+    public string LensType { get; set; } = CctvLensType.Normal;
+    public CctvFisheyeConfig? Fisheye { get; set; }
+    public bool FisheyeIsDefault { get; set; } = true;
+    // Prompt 103: lokasi rekaman. Null = bawaan server.
+    public int? StorageId { get; set; }
+    public string? StorageName { get; set; }
+    // Prompt 103 Tambahan A
+    public int? RetentionDays { get; set; }
+    public CctvRecordingStatsDto? Stats { get; set; }
+    public double? DefaultRetentionHours { get; set; }   // recordDeleteAfter pathdefaults (null = tidak terbaca)
+    // Prompt 105: VideoCodec = codec yang sedang diterima server rekaman (null = tidak diketahui).
+    public bool TranscodeH264 { get; set; }
+    public string? VideoCodec { get; set; }
     public List<CctvCameraLinkDto> Links { get; set; } = new();
 }
 
@@ -139,6 +190,10 @@ public class CctvCameraSaveRequest
     // Prompt 97: SUB | MAIN. Null = tidak diubah (UPDATE) / SUB (CREATE).
     public string? RecordQuality { get; set; }
 
+    // Prompt 102: NORMAL | FISHEYE. Null = tidak diubah (UPDATE) / NORMAL (CREATE).
+    // Arah fisheye (fisheye_json) disimpan terpisah lewat PUT api/cctv/cameras/{id}/fisheye.
+    public string? LensType { get; set; }
+
     // Prompt 101: pembentuk source RTSP. Null = tidak diubah (UPDATE) / bawaan 554 & 1 (CREATE).
     public int? RtspPort { get; set; }
     public int? RtspChannel { get; set; }
@@ -146,6 +201,16 @@ public class CctvCameraSaveRequest
     // Write-only: tidak pernah dikembalikan API. Dienkripsi di API sebelum masuk DB.
     public string? RtspUser { get; set; }
     public string? RtspSecret { get; set; }
+
+    // Prompt 103: lokasi rekaman. Null = tidak diubah, 0 = bawaan server, >0 = lokasi.
+    // Hanya boleh dikirim user ber-module CCTV_KODE (API menolak 403).
+    public int? StorageId { get; set; }
+
+    // Prompt 103 Tambahan A: masa simpan. Null = tidak diubah, 0 = bawaan server, 1-365 = hari. Hanya CCTV_KODE.
+    public int? RetentionDays { get; set; }
+
+    // Prompt 105: transcode live H.265 -> H.264. Null = tidak diubah (UPDATE) / mati (CREATE).
+    public bool? TranscodeH264 { get; set; }
 
     public bool HasCredential => !string.IsNullOrWhiteSpace(RtspUser) || !string.IsNullOrEmpty(RtspSecret);
 
@@ -207,6 +272,8 @@ public class CctvEventCameraDto
     public string? Area { get; set; }
     public string MtxPath { get; set; } = string.Empty;
     public string MatchedBy { get; set; } = string.Empty;   // RESOURCE | DIVISION | AREA
+    // Prompt 102: null = kamera biasa
+    public CctvFisheyeConfig? Fisheye { get; set; }
 }
 
 public class CctvForEventResponse

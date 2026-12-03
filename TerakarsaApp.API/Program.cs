@@ -196,6 +196,11 @@ builder.Services.AddOptions<CctvOptions>().PostConfigure<ILoggerFactory>((o, lf)
     CctvOptions.ApplyFallbackHost(o, lf.CreateLogger<CctvOptions>()));
 builder.Services.AddHttpClient<CctvMediaMtxClient>(c => c.Timeout = TimeSpan.FromSeconds(5));
 builder.Services.AddScoped<CctvCameraService>();
+// Prompt 103: lokasi rekaman, arsip rekaman lama, sisa ruang & kesehatan disk.
+builder.Services.AddScoped<CctvStorageService>();
+// Prompt 103 Tambahan A: statistik rekaman per kamera, sekali per jam di belakang layar.
+builder.Services.AddSingleton<CctvRecordingStatsState>();
+builder.Services.AddHostedService<CctvRecordingStatsHostedService>();
 // Catatan kejadian di rekaman (Playback) -- tabel cctv.camera_notes.
 builder.Services.AddScoped<CctvNoteService>();
 // Prompt 97: kualitas rekaman per kamera -- status sinkron di memori + cek ulang berkala

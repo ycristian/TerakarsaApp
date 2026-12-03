@@ -107,6 +107,8 @@ public class CctvTvCameraDto
     public string Path { get; set; } = string.Empty;
     public bool Online { get; set; }
     public string? VideoCodec { get; set; }
+    // Prompt 102: kamera fisheye -> diluruskan 5 arah di TV (null = kamera biasa)
+    public CctvFisheyeConfig? Fisheye { get; set; }
 }
 
 public class CctvTvStreamTokensRequest

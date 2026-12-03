@@ -8,6 +8,8 @@ Lanjutan module CCTV (Prompt 91–102). Baca dulu kode yang sudah ada sebelum me
 `claude prompt/report/101-cctv-kamera-dari-db-report.md`. Ikuti pola, penamaan, dan cara
 otorisasi yang sudah dipakai di sana.
 
+**Ada Tambahan A di akhir file (statistik rekaman & masa simpan per kamera) — baca juga.**
+
 Prompt 102 (fisheye) menyentuh sebagian file yang sama. Kerjakan prompt ini di atas kode yang
 sudah memuat Prompt 102; jangan membatalkan perubahannya.
 
@@ -184,12 +186,14 @@ user tanpa `CCTV_KODE` ditolak 403.
 - **Jangan mengedit, menulis, atau membaca `mediamtx.yml`.** Semua lewat API MediaMTX.
 - Aturan lama "API tidak pernah menyentuh folder rekaman" dilonggarkan **hanya** untuk:
   membuat folder induk lokasi, mengganti nama folder kamera menjadi folder arsip, menghapus
-  folder arsip yang sudah kosong, dan membaca sisa ruang. **API tidak boleh membaca, menyalin,
-  memindahkan, atau menghapus file rekaman.** Menghapus rekaman tetap tugas MediaMTX.
+  folder arsip yang sudah kosong, membaca sisa ruang, dan membaca nama/ukuran/waktu file
+  untuk statistik (Tambahan A). **API tidak boleh membuka isi, menyalin, memindahkan, atau
+  menghapus file rekaman.** Menghapus rekaman tetap tugas MediaMTX.
 - Kamera dengan lokasi "Bawaan server" harus berjalan persis seperti sebelum prompt ini.
   Deploy prompt ini **tidak boleh** memutus kamera mana pun dan tidak boleh mengirim `PATCH`.
 - Jangan `PATCH` kalau tidak ada yang berbeda.
-- Jangan mengubah `pathdefaults`, masa simpan, durasi segmen, atau format rekaman.
+- Jangan mengubah `pathdefaults`, durasi segmen, atau format rekaman. Masa simpan hanya
+  diubah per kamera sesuai Tambahan A.
 - Tidak ada pindah lokasi otomatis: lokasi penuh atau tidak terjangkau hanya ditampilkan
   sebagai peringatan.
 - Jangan menyentuh path MediaMTX di luar path kamera dan path arsip buatan prompt ini
@@ -204,8 +208,9 @@ user tanpa `CCTV_KODE` ditolak 403.
 ## Tidak termasuk prompt ini
 
 - Memindahkan file rekaman lama ke drive baru.
-- Saran pembagian kamera atau perkiraan kapan disk penuh.
-- Masa simpan / rekam ya-tidak per kamera atau per lokasi.
+- Saran pembagian kamera otomatis.
+- Rekam ya-tidak per kamera, dan masa simpan per lokasi (masa simpan per kamera **masuk**,
+  lihat Tambahan A).
 - Angka SMART rinci (reallocated/pending sector) dan status RAID disk sistem — tetap lewat
   CrystalDiskInfo dan software RAID.
 - Notifikasi keluar (email/WhatsApp) saat disk bermasalah.
@@ -266,3 +271,75 @@ Buat `claude prompt/report/103-cctv-lokasi-rekaman-report.md` berisi:
 
 Perbarui juga `claude prompt/cctv prompt 91-95/module-cctv-keputusan-desain.md` dengan tabel
 "Keputusan owner" di atas, bertanggal.
+
+---
+
+## Tambahan A (1 Des 2026, 16.45) — statistik rekaman & masa simpan per kamera
+
+Ditambahkan setelah prompt ini mulai dikerjakan. Bagian ini berdiri sendiri: kerjakan setelah
+butir 1–5 di atas, tanpa mengulang yang sudah selesai. Kalau ada yang bertentangan dengan
+bagian di atas, **Tambahan A yang berlaku**.
+
+### Keputusan owner
+
+| Hal | Keputusan |
+|---|---|
+| Info rekaman | Tampilkan **per kamera**: rekaman tersimpan berapa hari ke belakang dan berapa besar (MB/GB). |
+| Masa simpan | Owner bisa **mengatur berapa hari** rekaman disimpan, **per kamera**. |
+| Beban server | Tidak boleh memberatkan: dihitung berkala di belakang layar, bukan saat halaman dibuka. |
+| Hak akses | Angka statistik boleh dilihat semua pemilik module `CCTV`. Mengubah masa simpan hanya `CCTV_KODE`. |
+
+### A1. Statistik rekaman per kamera
+
+- Tabel baru `cctv.camera_recording_stats` (satu baris per kamera): total byte, jumlah file,
+  waktu rekaman paling lama, waktu rekaman paling baru, waktu dihitung. Folder arsip kamera
+  itu ikut dijumlahkan. Masuk ke `alter_103_cctv_storage.sql` dan file canonical.
+- Dihitung oleh hosted service **sekali per jam** (`Cctv:RecordingStatsMinutes`, default 60):
+  satu folder kamera per giliran, berurutan (tidak paralel), bisa dibatalkan. Hanya membaca
+  **nama, ukuran, dan waktu file** lewat enumerasi folder; **tidak pernah membuka isi file**.
+  Waktu rekaman diambil dari nama file; gagal dibaca → pakai waktu file.
+- **Dilarang** menghitung saat request halaman, dan dilarang memakai `/list` playback MediaMTX
+  untuk statistik (MediaMTX membuka tiap file untuk itu — berat).
+- Folder tidak terjangkau → baris statistik lama dibiarkan, ditandai "data lama". Tidak jalan
+  kalau `Cctv:PathSyncEnabled = false`.
+- UI membaca dari tabel saja. Tampilkan di Master Kamera per baris: "tersimpan N hari ·
+  X GB · rata-rata Y MB/hari" dan waktu dihitung. Di halaman Lokasi rekaman: total per lokasi.
+
+### A2. Masa simpan per kamera
+
+- `cctv.cameras.retention_days` int NULL, CHECK 1–365. **NULL = ikut bawaan server**
+  (`recordDeleteAfter` di `pathdefaults`), dan untuk kamera itu `recordDeleteAfter` tidak
+  disentuh.
+- Terisi → sinkron yang sama dengan butir 2: bandingkan `recordDeleteAfter` path di MediaMTX
+  **sebagai durasi** (bukan teks; `720h0m0s` = 30 hari), `PATCH` hanya kalau berbeda, ikut di
+  body `add` untuk path baru. Kalau `mtx_extra_json` memuat `recordDeleteAfter`, nilai kamera
+  yang menang.
+- Path arsip (butir 3) ikut masa simpan kameranya: saat masa simpan kamera berubah,
+  `recordDeleteAfter` path arsip di-PATCH dan waktu kedaluwarsa arsip dihitung ulang.
+- UI: field "Masa simpan (hari)" di form kamera dan popup Ubah kamera, kosong = "Bawaan
+  server (N hari)". Masuk juga ke "ubah banyak sekaligus". Hanya `CCTV_KODE`; API menolak 403
+  untuk user lain.
+- **Memendekkan masa simpan menghapus rekaman yang lebih tua dan tidak bisa dibatalkan.**
+  Sebelum menyimpan, tampilkan konfirmasi yang menyebut jumlah harinya, mis. "Rekaman cam8_83
+  yang lebih tua dari 14 hari akan dihapus permanen." Memperpanjang tidak perlu konfirmasi.
+- Perkiraan kebutuhan ruang: per kamera = rata-rata MB/hari × masa simpan; per lokasi =
+  jumlah semua kameranya. Tampilkan di halaman Lokasi rekaman di samping kapasitas, dengan
+  peringatan kalau perkiraan melebihi kapasitas. Hanya informasi, tanpa tindakan otomatis.
+
+### A3. Uji terima tambahan
+
+13. Setelah satu putaran hitung, tiap kamera menampilkan hari tersimpan, ukuran, dan rata-rata
+    per hari; total per lokasi mendekati ruang terpakai drive itu.
+14. Membuka Master Kamera dan Lokasi rekaman berulang-ulang tidak memicu enumerasi folder
+    maupun panggilan `/list` (cek log).
+15. Masa simpan kamera uji diisi 1 hari → dalam satu putaran pembersih MediaMTX, file yang
+    lebih tua dari 1 hari hilang; kamera lain tidak berubah.
+16. Masa simpan dikosongkan lagi → kamera kembali ikut bawaan server, tidak ada `PATCH` berulang.
+17. Deploy tanpa mengisi masa simpan apa pun → tidak ada `PATCH` `recordDeleteAfter`.
+18. Unit test: pembanding durasi (`30d`, `720h`, `720h0m0s` = sama), penghitung statistik pada
+    folder contoh (termasuk folder kosong dan nama file tidak dikenal).
+
+### A4. Laporan
+
+Tambahkan ke laporan 103: lama satu putaran hitung statistik di server (detik) dan jumlah
+file yang dibaca, supaya terlihat bebannya.

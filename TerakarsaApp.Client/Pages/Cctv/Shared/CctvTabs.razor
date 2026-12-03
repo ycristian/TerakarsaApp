@@ -15,6 +15,10 @@
         {
             <a href="/cctv/tv" class="@(Active == "tv" ? "is-on" : "")">TV</a>
         }
+        @if (hasKode)
+        {
+            <a href="/cctv/lokasi" class="@(Active == "lokasi" ? "is-on" : "")">Lokasi rekaman</a>
+        }
     </nav>
     @if (ChildContent is not null)
     {
@@ -24,15 +28,17 @@
 </div>
 
 @code {
-    // live | playback | kamera | tv
+    // live | playback | kamera | tv | lokasi
     [Parameter, EditorRequired] public string Active { get; set; } = "live";
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private bool hasCctv;
+    private bool hasKode;   // Prompt 103: tab Lokasi rekaman hanya untuk module CCTV_KODE (API juga 403)
 
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthStateProvider.GetAuthenticationStateAsync();
         hasCctv = state.User.HasClaim("module", "CCTV");
+        hasKode = state.User.HasClaim("module", "CCTV_KODE");
     }
 }

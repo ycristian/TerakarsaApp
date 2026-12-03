@@ -18,6 +18,15 @@ public sealed class CctvSyncCamera
     public byte[]? RtspSecret { get; set; }
     public string? MtxExtraJson { get; set; }
     public string RecordQuality { get; set; } = CctvRecordQuality.Sub;
+    // Prompt 103: lokasi rekaman. Null = bawaan server (recordPath tidak disentuh).
+    public int? StorageId { get; set; }
+    public string? StorageRoot { get; set; }
+    // Prompt 103 Tambahan A: masa simpan (hari). Null = bawaan server; RetentionEverSet = pernah diatur Terakarsa
+    // (dikosongkan lagi -> recordDeleteAfter dikembalikan ke bawaan). Tidak pernah diatur -> tidak disentuh.
+    public int? RetentionDays { get; set; }
+    public bool RetentionEverSet { get; set; }
+    // Prompt 105: transcode live H.265 -> H.264 ("<path>_h264") dipasang lewat runOnAvailable.
+    public bool TranscodeH264 { get; set; }
 
     // Dikelola = punya IP dan kode -> Terakarsa yang mendaftarkan path ke MediaMTX (add/patch/delete).
     public bool IsManaged => !string.IsNullOrWhiteSpace(IpAddress) && RtspSecret is { Length: > 0 };
@@ -25,10 +34,17 @@ public sealed class CctvSyncCamera
     public override string ToString() => $"CctvSyncCamera {{ {MtxPath}, dikelola = {IsManaged} }}";
 }
 
+// Prompt 103: lokasi rekaman (semua, termasuk yang sudah dihapus) -- result set 3 SIS_Camera_SyncList.
+public sealed record CctvSyncStorage(int StorageId, string RootPath, bool IsDeleted);
+
 // Prompt 101: hasil cctv.SIS_Camera_SyncList. DeletedManagedPaths = path kamera yang sudah dihapus,
 // pernah dikelola, dan tidak dipakai kamera hidup lain (kandidat DELETE di MediaMTX).
-public sealed record CctvSyncTargets(List<CctvSyncCamera> Cameras, List<string> DeletedManagedPaths)
+// Prompt 103: Storages = semua folder lokasi (kosong = fitur lokasi belum dipakai -> recordPath tidak disentuh).
+public sealed record CctvSyncTargets(List<CctvSyncCamera> Cameras, List<string> DeletedManagedPaths,
+    List<CctvSyncStorage>? Storages = null)
 {
+    public IReadOnlyList<CctvSyncStorage> AllStorages => Storages ?? new List<CctvSyncStorage>();
+
     public override string ToString() => $"CctvSyncTargets ({Cameras.Count} kamera, {DeletedManagedPaths.Count} path terhapus)";
 }
 
@@ -43,6 +59,26 @@ public sealed record CctvSyncTargets(List<CctvSyncCamera> Cameras, List<string> 
 //  - Kamera dihapus yang pernah dikelola: path dihapus dari MediaMTX (kalau tidak dipakai kamera lain).
 //  - Kunci enkripsi kosong/salah: kamera yang punya kode TIDAK disentuh (tidak add/patch/delete).
 //  - Cctv:PathSyncEnabled = false: tidak ada panggilan yang mengubah MediaMTX dari class ini.
+//
+// Prompt 103: lokasi rekaman per kamera (recordPath), di loop & kunci yang sama.
+//  - Kamera dengan lokasi: recordPath = <root lokasi>\%path\<pola nama file dari pathdefaults>.
+//    Dibandingkan dengan recordPath yang berlaku (huruf besar-kecil & garis miring diabaikan) dan
+//    di-PATCH hanya kalau beda -- digabung dengan PATCH source supaya kamera hanya putus sekali.
+//  - Kamera "bawaan server": recordPath TIDAK disentuh, kecuali recordPath-nya masih di folder salah
+//    satu lokasi (pernah dipindah Terakarsa) -> dikembalikan ke bawaan (mtx_extra_json / pathdefaults).
+//  - Belum ada lokasi sama sekali: tidak ada panggilan tambahan (deploy tidak memutus kamera).
+//  - Folder lokasi tujuan tidak ada / terkunci: tidak dipindah (status LOKASI_TIDAK_TERJANGKAU).
+//    Tidak ada pindah otomatis ke lokasi lain.
+//  - Setelah recordPath pindah, folder lama yang berisi rekaman diganti nama <root>\<path>_arsip<N> dan
+//    didaftarkan sebagai path arsip (tanpa source, record: false) supaya MediaMTX sendiri yang melayani
+//    playback & menghapus saat kedaluwarsa. Tiap tick: ganti nama yang tertunda, pastikan path arsip
+//    aktif ada (pulih setelah MediaMTX restart), bersihkan arsip kedaluwarsa (hapus path, lalu hapus
+//    folder HANYA kalau sudah kosong). File rekaman tidak pernah dibaca / disalin / dipindah / dihapus API.
+//
+// Prompt 105: transcode live (transcode_h264), di loop & kunci yang sama (perintah: CctvTranscode).
+//  - 1: runOnAvailable = perintah ffmpeg + restart otomatis; path tujuan "<path>_h264" dipastikan ada
+//    (publisher, record: false). 0: perintah transcode dilepas (runOnAvailable lain tidak disentuh).
+//  - Digabung dalam PATCH yang sama dengan source / recordPath, hanya kalau beda.
 //
 // Singleton: status per path di memori (tidak ke DB). Log tidak membanjiri: satu peringatan saat
 // MediaMTX mulai tak terjangkau, satu info saat kembali, peringatan per path hanya saat statusnya
@@ -84,6 +120,17 @@ public class CctvQualitySync
 
     public string? GetStatus(string mtxPath) => _status.TryGetValue(mtxPath, out var s) ? s : null;
 
+    // Tambahan A: recordPath terakhir yang terlihat berlaku per path (untuk statistik rekaman). Null = belum tahu.
+    private readonly ConcurrentDictionary<string, string> _lastRecordPath = new(StringComparer.OrdinalIgnoreCase);
+
+    public string? LastRecordPath(string mtxPath) => _lastRecordPath.TryGetValue(mtxPath, out var r) ? r : null;
+
+    private void SimpanRecordPath(LokasiCtx ctx)
+    {
+        foreach (var (path, rp) in ctx.CurrentRecordPath)
+            if (!string.IsNullOrWhiteSpace(rp)) _lastRecordPath[path] = rp;
+    }
+
     // Buang status path yang sudah tidak terdaftar / dihapus.
     public void Retain(IEnumerable<string> mtxPaths)
     {
@@ -95,13 +142,18 @@ public class CctvQualitySync
     // ==================== satu kamera ====================
 
     // Simpan form / tick: terapkan satu kamera (dikelola atau tidak). Tidak pernah melempar kecuali dibatalkan.
-    public async Task<string?> ApplyCameraAsync(CctvMediaMtxClient mtx, CctvSyncCamera cam, CancellationToken ct)
+    // Prompt 103: targets = hasil SyncList yang sama (daftar lokasi); store = pencatat arsip rekaman lama
+    // (null = recordPath tetap diterapkan, tetapi folder lama tidak diarsip).
+    public async Task<string?> ApplyCameraAsync(CctvMediaMtxClient mtx, CctvSyncCamera cam, CctvSyncTargets targets,
+        CctvStorageService? store, CancellationToken ct)
     {
-        var (status, _) = await ApplyCameraCoreLockedAsync(mtx, cam, ct);
+        var ctx = new LokasiCtx(mtx, targets, store);
+        var (status, _) = await ApplyCameraCoreLockedAsync(ctx, cam, ct);
+        SimpanRecordPath(ctx);
         return status;
     }
 
-    private async Task<(string? Status, bool? InMtx)> ApplyCameraCoreLockedAsync(CctvMediaMtxClient mtx, CctvSyncCamera cam, CancellationToken ct)
+    private async Task<(string? Status, bool? InMtx)> ApplyCameraCoreLockedAsync(LokasiCtx ctx, CctvSyncCamera cam, CancellationToken ct)
     {
         if (!Enabled) return (GetStatus(cam.MtxPath), null);
 
@@ -109,8 +161,8 @@ public class CctvQualitySync
         try
         {
             var hasil = cam.IsManaged
-                ? await ApplyManagedCoreAsync(mtx, cam, ct)
-                : (await ApplyQualityCoreAsync(mtx, cam.MtxPath, cam.RecordQuality, ct), (bool?)null);
+                ? await ApplyManagedCoreAsync(ctx, cam, ct)
+                : (await ApplyQualityCoreAsync(ctx, cam, ct), (bool?)null);
             SetStatus(cam.MtxPath, hasil.Item1);
             return hasil;
         }
@@ -130,8 +182,9 @@ public class CctvQualitySync
 
     // Kamera dikelola: source dari DB. InMtx = path ada di konfigurasi MediaMTX setelah penerapan
     // (null = tidak diketahui: kunci salah / IP tidak valid / MediaMTX bermasalah).
-    private async Task<(string? Status, bool? InMtx)> ApplyManagedCoreAsync(CctvMediaMtxClient mtx, CctvSyncCamera cam, CancellationToken ct)
+    private async Task<(string? Status, bool? InMtx)> ApplyManagedCoreAsync(LokasiCtx ctx, CctvSyncCamera cam, CancellationToken ct)
     {
+        var mtx = ctx.Mtx;
         var path = cam.MtxPath;
         if (!_protector.IsKeyValid)
         {
@@ -170,13 +223,26 @@ public class CctvQualitySync
             case CctvMtxCallOutcome.NotFound:
             {
                 TandaiHidup();
-                var add = await mtx.AddConfigPathAsync(path, CctvRtspSource.BuildAddBody(cam.MtxExtraJson, source), ct);
+                var body = CctvRtspSource.BuildAddBody(cam.MtxExtraJson, source);
+                // Prompt 103: kamera berlokasi -> recordPath lokasi ikut di body add (menang atas mtx_extra_json).
+                // Lokasi belum bisa dipakai -> add dengan recordPath bawaan, dipindah tick berikutnya.
+                var rpAdd = await RecordPathUntukAddAsync(ctx, cam, ct);
+                if (rpAdd.Patch is not null) body["recordPath"] = rpAdd.Patch;
+                // Tambahan A: masa simpan kamera ikut di body add (menang atas mtx_extra_json).
+                var (okRd, rdAdd) = await DeleteAfterYangBerlakuAsync(ctx, cam, ct);
+                if (okRd && rdAdd is not null) body["recordDeleteAfter"] = rdAdd;
+                // Prompt 105: perintah transcode dari helper (menang atas mtx_extra_json).
+                await PastikanPathTranscodeAsync(mtx, cam, ct);
+                CctvTranscode.ApplyToAddBody(body, path, PerintahTranscode(cam));
+                var add = await mtx.AddConfigPathAsync(path, body, ct);
                 switch (add)
                 {
                     case CctvMtxCallOutcome.Ok:
-                        _logger.LogInformation("Path {Path} ditambahkan ke MediaMTX dari database ({Target}{Extra}).",
-                            path, desired.ToString(), string.IsNullOrWhiteSpace(cam.MtxExtraJson) ? "" : " + setting tambahan");
-                        return (CctvQualitySyncStatus.Sesuai, true);
+                        if (rpAdd.Patch is not null) ctx.CurrentRecordPath[path] = rpAdd.Patch;
+                        _logger.LogInformation("Path {Path} ditambahkan ke MediaMTX dari database ({Target}{Extra}{Lokasi}).",
+                            path, desired.ToString(), string.IsNullOrWhiteSpace(cam.MtxExtraJson) ? "" : " + setting tambahan",
+                            rpAdd.Patch is null ? "" : $", rekaman di {CctvRecordPath.RootOf(rpAdd.Patch)}");
+                        return (rpAdd.Status ?? CctvQualitySyncStatus.Sesuai, true);
                     case CctvMtxCallOutcome.Unreachable:
                         TandaiMati();
                         return (CctvQualitySyncStatus.Menunggu, null);
@@ -189,16 +255,34 @@ public class CctvQualitySync
         }
 
         TandaiHidup();
-        // Sama per komponen -> JANGAN PATCH (PATCH memutus sambungan kamera beberapa detik).
-        if (CctvRtspSource.SameAsSource(get.Source, desired)) return (CctvQualitySyncStatus.Sesuai, true);
+        ctx.CurrentRecordPath[path] = get.RecordPath;
 
-        var beda = KomponenBeda(get.Source, desired);
-        var patch = await mtx.PatchPathSourceAsync(path, source, ct);
+        // Sama per komponen -> JANGAN PATCH (PATCH memutus sambungan kamera beberapa detik).
+        var sourceSama = CctvRtspSource.SameAsSource(get.Source, desired);
+        var rek = await RencanaRecordPathAsync(ctx, cam, get.RecordPath, ct);
+        var simpan = await RencanaDeleteAfterAsync(ctx, cam, get.RecordDeleteAfter, ct);   // Tambahan A
+        await PastikanPathTranscodeAsync(mtx, cam, ct);   // Prompt 105
+        var alih = RencanaTranscode(cam, get);
+        if (sourceSama && rek.Patch is null && simpan.Patch is null && alih is null)
+            return (rek.Status ?? simpan.Status ?? CctvQualitySyncStatus.Sesuai, true);
+
+        var beda = sourceSama ? null : KomponenBeda(get.Source, desired);
+        var patchBody = new System.Text.Json.Nodes.JsonObject();
+        if (!sourceSama) patchBody["source"] = source;
+        if (rek.Patch is not null) patchBody["recordPath"] = rek.Patch;
+        if (simpan.Patch is not null) patchBody["recordDeleteAfter"] = simpan.Patch;
+        GabungTranscode(patchBody, alih);
+
+        var patch = await mtx.PatchPathAsync(path, patchBody, ct);
         switch (patch)
         {
             case CctvMtxCallOutcome.Ok:
-                _logger.LogInformation("Source path {Path} diperbarui dari database (berubah: {Komponen}).", path, beda);
-                return (CctvQualitySyncStatus.Sesuai, true);
+                if (beda is not null)
+                    _logger.LogInformation("Source path {Path} diperbarui dari database (berubah: {Komponen}).", path, beda);
+                if (simpan.Patch is not null) LogMasaSimpan(path, get.RecordDeleteAfter, simpan.Patch);
+                if (alih is not null) CatatTranscode(cam);
+                if (rek.Patch is not null) await ArsipkanAsync(ctx, cam, get, rek.Patch, ct);
+                return (rek.Status ?? simpan.Status ?? CctvQualitySyncStatus.Sesuai, true);
             case CctvMtxCallOutcome.Unreachable:
                 TandaiMati();
                 return (CctvQualitySyncStatus.Menunggu, null);
@@ -228,8 +312,12 @@ public class CctvQualitySync
     }
 
     // Prompt 97 (kamera tidak dikelola): baca source -> tukar kualitas -> PATCH hanya kalau berbeda.
-    private async Task<string?> ApplyQualityCoreAsync(CctvMediaMtxClient mtx, string mtxPath, string quality, CancellationToken ct)
+    // Prompt 103: recordPath lokasi ikut dicek; source & recordPath digabung dalam satu PATCH.
+    private async Task<string?> ApplyQualityCoreAsync(LokasiCtx ctx, CctvSyncCamera cam, CancellationToken ct)
     {
+        var mtx = ctx.Mtx;
+        var mtxPath = cam.MtxPath;
+        var quality = cam.RecordQuality;
         var get = await mtx.GetPathSourceAsync(mtxPath, ct);
         switch (get.Outcome)
         {
@@ -250,24 +338,48 @@ public class CctvQualitySync
         }
 
         TandaiHidup();
+        ctx.CurrentRecordPath[mtxPath] = get.RecordPath;
+        var rek = await RencanaRecordPathAsync(ctx, cam, get.RecordPath, ct);
+
+        string? statusKualitas = null;
+        string? sourceBaru = null;
         var swap = CctvMediaMtxClient.SwapQuality(get.Source, quality);
         if (!swap.Supported)
         {
             if (GetStatus(mtxPath) != CctvQualitySyncStatus.TidakDidukung)
                 _logger.LogWarning("Source path {Path} tidak berpola .../Streaming/Channels/<ch><01|02> ({Source}) — kualitas tidak diubah.",
                     mtxPath, CctvMediaMtxClient.MaskCredentials(get.Source));
-            return CctvQualitySyncStatus.TidakDidukung;
+            statusKualitas = CctvQualitySyncStatus.TidakDidukung;
+        }
+        else if (swap.CurrentQuality != quality)
+        {
+            sourceBaru = swap.Source;
         }
 
-        // Sudah sama -> JANGAN PATCH (PATCH memutus sambungan kamera beberapa detik).
-        if (swap.CurrentQuality == quality) return CctvQualitySyncStatus.Sesuai;
+        var simpan = await RencanaDeleteAfterAsync(ctx, cam, get.RecordDeleteAfter, ct);   // Tambahan A
+        await PastikanPathTranscodeAsync(mtx, cam, ct);   // Prompt 105
+        var alih = RencanaTranscode(cam, get);
 
-        var patch = await mtx.PatchPathSourceAsync(mtxPath, swap.Source!, ct);
+        // Sudah sama -> JANGAN PATCH (PATCH memutus sambungan kamera beberapa detik).
+        if (sourceBaru is null && rek.Patch is null && simpan.Patch is null && alih is null)
+            return rek.Status ?? simpan.Status ?? statusKualitas ?? CctvQualitySyncStatus.Sesuai;
+
+        var patchBody = new System.Text.Json.Nodes.JsonObject();
+        if (sourceBaru is not null) patchBody["source"] = sourceBaru;
+        if (rek.Patch is not null) patchBody["recordPath"] = rek.Patch;
+        if (simpan.Patch is not null) patchBody["recordDeleteAfter"] = simpan.Patch;
+        GabungTranscode(patchBody, alih);
+
+        var patch = await mtx.PatchPathAsync(mtxPath, patchBody, ct);
         switch (patch)
         {
             case CctvMtxCallOutcome.Ok:
-                _logger.LogInformation("Kualitas rekaman path {Path} diganti {Dari} -> {Ke}.", mtxPath, swap.CurrentQuality, quality);
-                return CctvQualitySyncStatus.Sesuai;
+                if (sourceBaru is not null)
+                    _logger.LogInformation("Kualitas rekaman path {Path} diganti {Dari} -> {Ke}.", mtxPath, swap.CurrentQuality, quality);
+                if (simpan.Patch is not null) LogMasaSimpan(mtxPath, get.RecordDeleteAfter, simpan.Patch);
+                if (alih is not null) CatatTranscode(cam);
+                if (rek.Patch is not null) await ArsipkanAsync(ctx, cam, get, rek.Patch, ct);
+                return rek.Status ?? simpan.Status ?? statusKualitas ?? CctvQualitySyncStatus.Sesuai;
             case CctvMtxCallOutcome.Unreachable:
                 TandaiMati();
                 return CctvQualitySyncStatus.Menunggu;
@@ -323,11 +435,12 @@ public class CctvQualitySync
 
     // ==================== satu tick penuh ====================
 
-    public async Task RunTickAsync(CctvMediaMtxClient mtx, CctvSyncTargets targets, CancellationToken ct)
+    public async Task RunTickAsync(CctvMediaMtxClient mtx, CctvSyncTargets targets, CctvStorageService? store, CancellationToken ct)
     {
         if (!Enabled) return;
 
         Retain(targets.Cameras.Select(c => c.MtxPath));
+        var ctx = new LokasiCtx(mtx, targets, store);
 
         var managed = 0;
         var inMtx = 0;
@@ -343,7 +456,7 @@ public class CctvQualitySync
                 continue;
             }
 
-            var (status, ada) = await ApplyCameraCoreLockedAsync(mtx, cam, ct);
+            var (status, ada) = await ApplyCameraCoreLockedAsync(ctx, cam, ct);
             mtxMatiDiTickIni = _mtxDown;
 
             if (!cam.IsManaged || status is CctvQualitySyncStatus.KunciSalah or CctvQualitySyncStatus.IpTidakValid) continue;
@@ -354,6 +467,25 @@ public class CctvQualitySync
 
         if (mtxMatiDiTickIni) countValid = false;
         _counts = countValid ? new CountSnapshot(managed, inMtx) : null;
+        SimpanRecordPath(ctx);
+
+        // Prompt 103: arsip rekaman lama (ganti nama tertunda, pemulihan path arsip, kedaluwarsa).
+        if (!mtxMatiDiTickIni && store is not null)
+        {
+            await _lock.WaitAsync(ct);
+            try
+            {
+                await ProsesArsipAsync(ctx, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                WarnArsip("tick", $"Proses arsip rekaman lama gagal ({ex.GetType().Name}) — dicoba lagi tick berikutnya.");
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
 
         // Path kamera terhapus yang pernah dikelola: hapus dari MediaMTX kalau masih ada.
         if (mtxMatiDiTickIni || targets.DeletedManagedPaths.Count == 0) return;
@@ -373,6 +505,489 @@ public class CctvQualitySync
             if (hidup.Contains(path) || !ada2.Contains(path)) continue;
             await DeletePathAsync(mtx, path, ct);
         }
+    }
+
+    // ==================== Prompt 103: lokasi rekaman (recordPath) ====================
+
+    // Konteks satu penerapan / satu tick: pathdefaults dibaca paling banyak sekali, recordPath yang berlaku
+    // per path dicatat (dipakai memutuskan ganti nama folder arsip yang tertunda).
+    private sealed class LokasiCtx
+    {
+        public LokasiCtx(CctvMediaMtxClient mtx, CctvSyncTargets targets, CctvStorageService? store)
+        {
+            Mtx = mtx;
+            Targets = targets;
+            Store = store;
+        }
+
+        public CctvMediaMtxClient Mtx { get; }
+        public CctvSyncTargets Targets { get; }
+        public CctvStorageService? Store { get; }
+        public IReadOnlyList<CctvSyncStorage> Storages => Targets.AllStorages;
+        public Dictionary<string, string?> CurrentRecordPath { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        private bool _defaultsDibaca;
+        private string? _defaultsRecordPath;
+        private string? _defaultsDeleteAfter;
+
+        // (Ok, recordPath pathdefaults). Ok = false: MediaMTX tidak bisa dibaca (coba lagi nanti).
+        public async Task<(bool Ok, string? RecordPath)> DefaultsAsync(CancellationToken ct)
+        {
+            var ok = await BacaDefaultsAsync(ct);
+            return (ok, _defaultsRecordPath);
+        }
+
+        // Tambahan A: recordDeleteAfter pathdefaults (masa simpan bawaan server).
+        public async Task<(bool Ok, string? DeleteAfter)> DefaultDeleteAfterAsync(CancellationToken ct)
+        {
+            var ok = await BacaDefaultsAsync(ct);
+            return (ok, _defaultsDeleteAfter);
+        }
+
+        private async Task<bool> BacaDefaultsAsync(CancellationToken ct)
+        {
+            if (_defaultsDibaca) return true;
+            var d = await Mtx.GetPathDefaultsAsync(ct);
+            if (d.Outcome != CctvMtxCallOutcome.Ok || d.Config is null) return false;
+            _defaultsRecordPath = Teks(d.Config, "recordPath");
+            _defaultsDeleteAfter = Teks(d.Config, "recordDeleteAfter");
+            _defaultsDibaca = true;
+            return true;
+        }
+
+        private static string? Teks(System.Text.Json.Nodes.JsonObject o, string name) =>
+            o.TryGetPropertyValue(name, out var v) && v is System.Text.Json.Nodes.JsonValue jv && jv.TryGetValue<string>(out var s)
+                ? s
+                : null;
+    }
+
+    private sealed record RencanaRekam(string? Patch, string? Status);
+
+    // ==================== Prompt 103 Tambahan A: masa simpan (recordDeleteAfter) ====================
+
+    // recordDeleteAfter yang seharusnya berlaku untuk kamera ini. Null = jangan sentuh.
+    //  - retention_days terisi            -> "<hari*24>h"
+    //  - kosong, pernah diatur Terakarsa  -> kembali ke bawaan (mtx_extra_json, lalu pathdefaults)
+    //  - kosong, tidak pernah diatur      -> tidak disentuh (persis seperti sebelum Tambahan A)
+    // Ok = false: pathdefaults tidak terbaca (coba lagi tick berikutnya).
+    private static async Task<(bool Ok, string? Desired)> DeleteAfterYangBerlakuAsync(LokasiCtx ctx, CctvSyncCamera cam, CancellationToken ct)
+    {
+        if (cam.RetentionDays is int d && d > 0) return (true, CctvRecordPath.RetentionValue(d));
+        if (!cam.RetentionEverSet) return (true, null);
+
+        var extra = ExtraField(cam.MtxExtraJson, "recordDeleteAfter");
+        if (extra is not null) return (true, extra);
+        return await ctx.DefaultDeleteAfterAsync(ct);
+    }
+
+    private async Task<RencanaRekam> RencanaDeleteAfterAsync(LokasiCtx ctx, CctvSyncCamera cam, string? current, CancellationToken ct)
+    {
+        var (ok, desired) = await DeleteAfterYangBerlakuAsync(ctx, cam, ct);
+        if (!ok) return new(null, CctvQualitySyncStatus.Menunggu);
+        if (desired is null || CctvRecordPath.SameDuration(desired, current)) return new(null, null);
+        return new(desired, null);
+    }
+
+    private void LogMasaSimpan(string path, string? dari, string ke) =>
+        _logger.LogInformation("Masa simpan rekaman path {Path} diganti {Dari} -> {Ke}.", path, dari ?? "-", ke);
+
+    // ==================== Prompt 105: transcode live (runOnAvailable) ====================
+
+    // PATCH transcode terakhir per path. Kalau MediaMTX menjawab OK tetapi nilainya tetap beda, PATCH yang
+    // sama tidak diulang tiap tick (tiap PATCH memutus kamera) -- dicoba lagi setelah jeda ini.
+    private static readonly TimeSpan TranscodeJeda = TimeSpan.FromMinutes(10);
+    private readonly ConcurrentDictionary<string, (string Perintah, DateTime At)> _transcodePatch = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _transcodeWarn = new(StringComparer.OrdinalIgnoreCase);
+
+    private string? PerintahTranscode(CctvSyncCamera cam) =>
+        cam.TranscodeH264 && CctvPathRules.IsValidPath(cam.MtxPath) ? CctvTranscode.Command(_options, cam.MtxPath) : null;
+
+    private System.Text.Json.Nodes.JsonObject? RencanaTranscode(CctvSyncCamera cam, CctvMtxSourceResult get)
+    {
+        var desired = PerintahTranscode(cam);
+        var patch = CctvTranscode.BuildPatch(get, cam.MtxPath, desired);
+        if (patch is null) return null;
+
+        if (_transcodePatch.TryGetValue(cam.MtxPath, out var t) && t.Perintah == (desired ?? string.Empty)
+            && DateTime.UtcNow - t.At < TranscodeJeda)
+        {
+            if (_transcodeWarn.TryAdd(cam.MtxPath, true))
+                _logger.LogWarning("MediaMTX menerima perubahan transcode path {Path} tetapi nilainya tidak berlaku — dicoba lagi {Menit} menit lagi.",
+                    cam.MtxPath, (int)TranscodeJeda.TotalMinutes);
+            return null;
+        }
+        return patch;
+    }
+
+    private static void GabungTranscode(System.Text.Json.Nodes.JsonObject body, System.Text.Json.Nodes.JsonObject? alih)
+    {
+        if (alih is null) return;
+        foreach (var (k, v) in alih) body[k] = v?.DeepClone();
+    }
+
+    // Perintahnya sendiri tidak di-log.
+    private void CatatTranscode(CctvSyncCamera cam)
+    {
+        _transcodePatch[cam.MtxPath] = (PerintahTranscode(cam) ?? string.Empty, DateTime.UtcNow);
+        _transcodeWarn.TryRemove(cam.MtxPath, out _);
+        _logger.LogInformation("Transcode live path {Path} {Status}.", cam.MtxPath,
+            cam.TranscodeH264 ? "dipasang / diperbarui" : "dilepas");
+    }
+
+    // Path tujuan "<path>_h264" harus ada di konfigurasi supaya ffmpeg boleh mengirim (tanpa mediamtx.yml).
+    // record: false -> hasil transcode tidak ikut direkam. Gagal -> dicoba lagi tick berikutnya.
+    private async Task PastikanPathTranscodeAsync(CctvMediaMtxClient mtx, CctvSyncCamera cam, CancellationToken ct)
+    {
+        if (PerintahTranscode(cam) is null) return;
+        var alias = CctvCameraService.LiveAlias(cam.MtxPath);
+        if (await mtx.ConfigPathExistsAsync(alias, ct) != CctvMtxCallOutcome.NotFound) return;
+
+        var hasil = await mtx.AddConfigPathAsync(alias,
+            new System.Text.Json.Nodes.JsonObject { ["source"] = "publisher", ["record"] = false }, ct);
+        if (hasil == CctvMtxCallOutcome.Ok)
+        {
+            _transcodeWarn.TryRemove(alias, out _);
+            _logger.LogInformation("Path transcode {Alias} didaftarkan ke MediaMTX.", alias);
+        }
+        else if (_transcodeWarn.TryAdd(alias, true))
+        {
+            _logger.LogWarning("MediaMTX menolak mendaftarkan path transcode {Alias} ({Hasil}) — dicoba lagi tick berikutnya.", alias, hasil);
+        }
+    }
+
+    // recordPath yang harus di-PATCH (null = jangan sentuh) + status penanda bila ada masalah.
+    private async Task<RencanaRekam> RencanaRecordPathAsync(LokasiCtx ctx, CctvSyncCamera cam, string? current, CancellationToken ct)
+    {
+        // Belum ada lokasi sama sekali -> tanpa panggilan tambahan, recordPath tidak disentuh.
+        if (ctx.Storages.Count == 0) return new(null, null);
+
+        if (string.IsNullOrWhiteSpace(cam.StorageRoot))
+        {
+            // Bawaan server: hanya dikembalikan kalau recordPath masih di folder lokasi Terakarsa.
+            var curRoot = CctvRecordPath.RootOf(current);
+            if (curRoot is null || !ctx.Storages.Any(s => CctvRecordPath.Same(s.RootPath, curRoot))) return new(null, null);
+
+            var target = ExtraRecordPath(cam.MtxExtraJson);
+            if (target is null)
+            {
+                var (ok, def) = await ctx.DefaultsAsync(ct);
+                if (!ok) return new(null, CctvQualitySyncStatus.Menunggu);
+                target = def;
+            }
+            if (string.IsNullOrWhiteSpace(target) || CctvRecordPath.Same(target, current)) return new(null, null);
+            return new(target, null);
+        }
+
+        var (ok2, defaults) = await ctx.DefaultsAsync(ct);
+        if (!ok2) return new(null, CctvQualitySyncStatus.Menunggu);
+
+        var desired = CctvRecordPath.Build(cam.StorageRoot, defaults);
+        if (desired is null)
+        {
+            if (GetStatus(cam.MtxPath) != CctvQualitySyncStatus.PolaRekamanTidakDidukung)
+                _logger.LogWarning("recordPath bawaan MediaMTX bukan <folder>\\%path\\<pola file> — lokasi rekaman {Path} tidak diterapkan.", cam.MtxPath);
+            return new(null, CctvQualitySyncStatus.PolaRekamanTidakDidukung);
+        }
+        if (CctvRecordPath.Same(desired, current)) return new(null, null);
+
+        // Tidak ada pindah ke folder yang tidak terjangkau (MediaMTX akan gagal menulis rekaman).
+        if (!CctvArchiveFolders.Exists(cam.StorageRoot))
+        {
+            if (GetStatus(cam.MtxPath) != CctvQualitySyncStatus.LokasiTidakTerjangkau)
+                _logger.LogWarning("Lokasi rekaman {Root} untuk path {Path} tidak terjangkau — kamera tetap merekam di lokasi lama.",
+                    cam.StorageRoot, cam.MtxPath);
+            return new(null, CctvQualitySyncStatus.LokasiTidakTerjangkau);
+        }
+        return new(desired, null);
+    }
+
+    // Body add path baru: recordPath lokasi kalau bisa (null = ikut bawaan / mtx_extra_json).
+    private async Task<RencanaRekam> RecordPathUntukAddAsync(LokasiCtx ctx, CctvSyncCamera cam, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(cam.StorageRoot)) return new(null, null);
+        var (ok, defaults) = await ctx.DefaultsAsync(ct);
+        if (!ok) return new(null, CctvQualitySyncStatus.Menunggu);
+        var desired = CctvRecordPath.Build(cam.StorageRoot, defaults);
+        if (desired is null) return new(null, CctvQualitySyncStatus.PolaRekamanTidakDidukung);
+        if (!CctvArchiveFolders.Exists(cam.StorageRoot)) return new(null, CctvQualitySyncStatus.LokasiTidakTerjangkau);
+        return new(desired, null);
+    }
+
+    private static string? ExtraRecordPath(string? extraJson) => ExtraField(extraJson, "recordPath");
+
+    // Satu field teks dari mtx_extra_json (null = tidak ada / JSON rusak).
+    private static string? ExtraField(string? extraJson, string name)
+    {
+        if (string.IsNullOrWhiteSpace(extraJson)) return null;
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(extraJson) is System.Text.Json.Nodes.JsonObject o
+                   && o.TryGetPropertyValue(name, out var v)
+                   && v is System.Text.Json.Nodes.JsonValue jv && jv.TryGetValue<string>(out var s)
+                   && !string.IsNullOrWhiteSpace(s)
+                ? s
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    // ==================== Prompt 103: arsip rekaman lama ====================
+
+    private const int GantiNamaPercobaan = 3;
+    private static readonly TimeSpan GantiNamaJeda = TimeSpan.FromMilliseconds(1500);
+
+    // Dipanggil setelah PATCH recordPath berhasil. Folder lama berisi rekaman -> catat arsip, ganti nama
+    // folder, daftarkan path arsip. Tidak pernah melempar (gagal = dicoba lagi tick berikutnya).
+    private async Task ArsipkanAsync(LokasiCtx ctx, CctvSyncCamera cam, CctvMtxSourceResult lama, string baru, CancellationToken ct)
+    {
+        ctx.CurrentRecordPath[cam.MtxPath] = baru;
+        var oldRp = lama.RecordPath;
+        _logger.LogInformation("Lokasi rekaman path {Path} dipindah: {Dari} -> {Ke}.",
+            cam.MtxPath, CctvRecordPath.RootOf(oldRp) ?? "(pola lain)", CctvRecordPath.RootOf(baru) ?? baru);
+
+        if (ctx.Store is null || string.IsNullOrWhiteSpace(oldRp) || CctvRecordPath.Same(oldRp, baru)) return;
+
+        try
+        {
+            var oldRoot = CctvRecordPath.RootOf(oldRp);
+            int? dari = oldRoot is null ? null
+                : ctx.Storages.FirstOrDefault(s => CctvRecordPath.Same(s.RootPath, oldRoot))?.StorageId;
+            var sudah = await ctx.Store.GetArchiveRowsAsync(null, cam.MtxPath, openOnly: false, ct);
+            var n = sudah.Count == 0 ? 1 : sudah.Max(a => a.ArchiveNo) + 1;
+
+            if (oldRoot is null)
+            {
+                await ctx.Store.CreateArchiveAsync(new CctvArchiveNew(cam.CameraId, cam.MtxPath, n,
+                    CctvRecordPath.ArchiveName(cam.MtxPath, n), oldRp, lama.RecordFormat, lama.RecordDeleteAfter,
+                    null, null, dari, cam.StorageId, null, CctvArchiveStatus.TidakDidukung,
+                    "pola recordPath lama bukan <folder>\\%path\\<pola file>"), ct);
+                _logger.LogWarning("Path {Path}: pola recordPath lama tidak didukung — rekaman lama tidak diarsip (tetap di folder lamanya).", cam.MtxPath);
+                return;
+            }
+
+            // Tambahan A: arsip memakai masa simpan kamera kalau diatur (selain itu nilai lama).
+            var (okRd, rdKamera) = await DeleteAfterYangBerlakuAsync(ctx, cam, ct);
+            var deleteAfter = okRd && rdKamera is not null ? rdKamera : lama.RecordDeleteAfter;
+
+            var folderLama = $"{oldRoot}\\{cam.MtxPath}";
+            if (CctvArchiveFolders.HasAnyFile(folderLama) == false) return;   // tidak ada rekaman di folder lama
+
+            while (CctvArchiveFolders.Exists($"{oldRoot}\\{CctvRecordPath.ArchiveName(cam.MtxPath, n)}")) n++;
+            var nama = CctvRecordPath.ArchiveName(cam.MtxPath, n);
+            var row = new CctvArchiveRow
+            {
+                CameraId = cam.CameraId,
+                MtxPath = cam.MtxPath,
+                ArchiveNo = n,
+                ArchivePath = nama,
+                RecordPath = oldRp,
+                RecordFormat = lama.RecordFormat,
+                DeleteAfter = deleteAfter,
+                SourceFolder = folderLama,
+                ArchiveFolder = $"{oldRoot}\\{nama}",
+                Status = CctvArchiveStatus.Menunggu
+            };
+            row.ArchiveId = await ctx.Store.CreateArchiveAsync(new CctvArchiveNew(row.CameraId, row.MtxPath, n, nama,
+                oldRp, row.RecordFormat, row.DeleteAfter, row.SourceFolder, row.ArchiveFolder, dari, cam.StorageId,
+                CctvRecordPath.ExpiresAt(DateTime.Now, row.DeleteAfter), CctvArchiveStatus.Menunggu, null), ct);
+
+            // MediaMTX baru memuat ulang path: segmen terakhir mungkin belum dilepas -> beberapa kali coba.
+            string? err = null;
+            for (var i = 0; i < GantiNamaPercobaan; i++)
+            {
+                err = CctvArchiveFolders.TryRename(row.SourceFolder, row.ArchiveFolder);
+                if (err is null) break;
+                await Task.Delay(GantiNamaJeda, ct);
+            }
+
+            if (err is null) await AktifkanArsipAsync(ctx, row, null, ct);
+            else await SetArsipAsync(ctx, row, CctvArchiveStatus.Menunggu, err, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            WarnArsip(cam.MtxPath, $"Rekaman lama path {cam.MtxPath} gagal dicatat sebagai arsip ({ex.GetType().Name}) — folder lama tetap di tempatnya.");
+        }
+    }
+
+    // Tick: semua arsip terbuka.
+    private async Task ProsesArsipAsync(LokasiCtx ctx, CancellationToken ct)
+    {
+        var rows = (await ctx.Store!.GetArchiveRowsAsync(null, null, openOnly: true, ct))
+            .Where(a => a.Status is CctvArchiveStatus.Menunggu or CctvArchiveStatus.Aktif or CctvArchiveStatus.Kedaluwarsa)
+            .ToList();
+        if (rows.Count == 0) return;
+
+        var names = await ctx.Mtx.ListConfigPathNamesAsync(ct);
+        if (names is null) return;   // MediaMTX bermasalah -> tick berikutnya
+        var ada = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        var hidup = new HashSet<string>(ctx.Targets.Cameras.Select(c => c.MtxPath), StringComparer.OrdinalIgnoreCase);
+        var now = DateTime.Now;
+
+        foreach (var row in rows)
+        {
+            // Tambahan A: masa simpan arsip ikut kameranya (recordDeleteAfter + waktu kedaluwarsa dihitung ulang).
+            if (row.Status is CctvArchiveStatus.Menunggu or CctvArchiveStatus.Aktif)
+                await SelaraskanMasaSimpanArsipAsync(ctx, row, ada, ct);
+
+            switch (row.Status)
+            {
+                case CctvArchiveStatus.Menunggu:
+                    await LanjutGantiNamaAsync(ctx, row, hidup, ada, ct);
+                    break;
+
+                case CctvArchiveStatus.Aktif when row.ExpiresAt is DateTime e && now >= e:
+                    if (await HapusPathArsipAsync(ctx, row, ada, ct)) await BersihkanFolderAsync(ctx, row, ct);
+                    break;
+
+                case CctvArchiveStatus.Aktif:
+                    if (!ada.Contains(row.ArchivePath)) await DaftarkanPathArsipAsync(ctx, row, ct);
+                    break;
+
+                case CctvArchiveStatus.Kedaluwarsa:
+                    if (await HapusPathArsipAsync(ctx, row, ada, ct)) await BersihkanFolderAsync(ctx, row, ct);
+                    break;
+            }
+        }
+    }
+
+    private async Task SelaraskanMasaSimpanArsipAsync(LokasiCtx ctx, CctvArchiveRow row, HashSet<string> adaDiMtx, CancellationToken ct)
+    {
+        var cam = ctx.Targets.Cameras.FirstOrDefault(c => c.CameraId == row.CameraId);
+        if (cam is null) return;   // kamera sudah dihapus -> arsip tetap dengan masa simpannya sendiri
+
+        var (ok, desired) = await DeleteAfterYangBerlakuAsync(ctx, cam, ct);
+        if (!ok || desired is null || CctvRecordPath.SameDuration(desired, row.DeleteAfter)) return;
+
+        if (row.Status == CctvArchiveStatus.Aktif && adaDiMtx.Contains(row.ArchivePath) && CctvRecordPath.IsArchivePath(row.ArchivePath))
+        {
+            var hasil = await ctx.Mtx.PatchPathAsync(row.ArchivePath,
+                new System.Text.Json.Nodes.JsonObject { ["recordDeleteAfter"] = desired }, ct);
+            if (hasil != CctvMtxCallOutcome.Ok)
+            {
+                WarnArsip(row.ArchivePath, $"MediaMTX menolak mengubah masa simpan path arsip {row.ArchivePath} ({hasil}) — dicoba lagi tick berikutnya.");
+                return;
+            }
+        }
+
+        var expires = CctvRecordPath.ExpiresAt(row.MovedAt, desired);
+        await ctx.Store!.SetArchiveRetentionAsync(row.ArchiveId, desired, expires, ct);
+        _logger.LogInformation("Masa simpan arsip {Arsip} ikut kamera: {Dari} -> {Ke}.", row.ArchivePath, row.DeleteAfter ?? "-", desired);
+        row.DeleteAfter = desired;
+        row.ExpiresAt = expires;
+    }
+
+    private async Task LanjutGantiNamaAsync(LokasiCtx ctx, CctvArchiveRow row, HashSet<string> hidup,
+        HashSet<string> adaDiMtx, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(row.SourceFolder) || string.IsNullOrEmpty(row.ArchiveFolder)) return;
+
+        if (hidup.Contains(row.MtxPath))
+        {
+            // recordPath kamera tick ini belum diketahui (MediaMTX gagal dibaca) -> tunggu.
+            if (!ctx.CurrentRecordPath.TryGetValue(row.MtxPath, out var cur)) return;
+
+            // Kamera kembali merekam ke folder ini: rekaman lama tetap bisa diputar dari path kamera.
+            if (CctvRecordPath.Same(CctvRecordPath.FolderFor(cur, row.MtxPath), row.SourceFolder))
+            {
+                await SetArsipAsync(ctx, row, CctvArchiveStatus.Batal, "kamera kembali merekam di folder ini", ct);
+                return;
+            }
+        }
+
+        if (!CctvArchiveFolders.Exists(row.SourceFolder))
+        {
+            if (CctvArchiveFolders.Exists(row.ArchiveFolder)) await AktifkanArsipAsync(ctx, row, adaDiMtx, ct);
+            else await SetArsipAsync(ctx, row, CctvArchiveStatus.Batal, "folder lama tidak ditemukan", ct);
+            return;
+        }
+
+        var err = CctvArchiveFolders.TryRename(row.SourceFolder, row.ArchiveFolder);
+        if (err is null) await AktifkanArsipAsync(ctx, row, adaDiMtx, ct);
+        else if (err != row.LastError) await SetArsipAsync(ctx, row, CctvArchiveStatus.Menunggu, err, ct);
+    }
+
+    private async Task AktifkanArsipAsync(LokasiCtx ctx, CctvArchiveRow row, HashSet<string>? adaDiMtx, CancellationToken ct)
+    {
+        await SetArsipAsync(ctx, row, CctvArchiveStatus.Aktif, null, ct);
+        _logger.LogInformation("Folder rekaman lama path {Path} jadi arsip {Folder}.", row.MtxPath, row.ArchiveFolder);
+        if (adaDiMtx is null || !adaDiMtx.Contains(row.ArchivePath)) await DaftarkanPathArsipAsync(ctx, row, ct);
+    }
+
+    // Path arsip: tanpa source, record: false, recordPath = pola lama (masih memuat %path -> folder arsip).
+    // recordFormat & recordDeleteAfter lama ikut supaya playback & penghapusan MediaMTX sama seperti dulu.
+    private async Task DaftarkanPathArsipAsync(LokasiCtx ctx, CctvArchiveRow row, CancellationToken ct)
+    {
+        if (!CctvRecordPath.IsArchivePath(row.ArchivePath)) return;
+
+        var body = new System.Text.Json.Nodes.JsonObject
+        {
+            ["record"] = false,
+            ["recordPath"] = row.RecordPath
+        };
+        if (!string.IsNullOrWhiteSpace(row.RecordFormat)) body["recordFormat"] = row.RecordFormat;
+        if (!string.IsNullOrWhiteSpace(row.DeleteAfter)) body["recordDeleteAfter"] = row.DeleteAfter;
+
+        var hasil = await ctx.Mtx.AddConfigPathAsync(row.ArchivePath, body, ct);
+        if (hasil == CctvMtxCallOutcome.Ok)
+        {
+            _logger.LogInformation("Path arsip {Arsip} didaftarkan ke MediaMTX (rekaman lama {Path}).", row.ArchivePath, row.MtxPath);
+            _arsipWarn.TryRemove(row.ArchivePath, out _);
+        }
+        else
+        {
+            WarnArsip(row.ArchivePath, $"MediaMTX menolak mendaftarkan path arsip {row.ArchivePath} ({hasil}) — dicoba lagi tick berikutnya.");
+        }
+    }
+
+    // Kedaluwarsa: hapus path arsip dari MediaMTX. True = sudah tidak ada.
+    private async Task<bool> HapusPathArsipAsync(LokasiCtx ctx, CctvArchiveRow row, HashSet<string> adaDiMtx, CancellationToken ct)
+    {
+        if (!adaDiMtx.Contains(row.ArchivePath)) return true;
+        if (!CctvRecordPath.IsArchivePath(row.ArchivePath)) return false;   // pengaman: hanya path arsip
+
+        var hasil = await ctx.Mtx.DeleteConfigPathAsync(row.ArchivePath, ct);
+        if (hasil is CctvMtxCallOutcome.Ok or CctvMtxCallOutcome.NotFound)
+        {
+            _logger.LogInformation("Path arsip {Arsip} dihapus dari MediaMTX (masa simpan habis).", row.ArchivePath);
+            return true;
+        }
+        WarnArsip(row.ArchivePath, $"MediaMTX menolak menghapus path arsip {row.ArchivePath} ({hasil}) — dicoba lagi tick berikutnya.");
+        return false;
+    }
+
+    // Folder arsip dihapus HANYA kalau sudah kosong; masih berisi -> KEDALUWARSA, dicek lagi tiap tick.
+    private async Task BersihkanFolderAsync(LokasiCtx ctx, CctvArchiveRow row, CancellationToken ct)
+    {
+        var err = string.IsNullOrEmpty(row.ArchiveFolder) ? null : CctvArchiveFolders.TryDeleteEmptyTree(row.ArchiveFolder);
+        if (err is null)
+        {
+            await SetArsipAsync(ctx, row, CctvArchiveStatus.Selesai, null, ct);
+            _logger.LogInformation("Arsip {Arsip} selesai: path dihapus, folder arsip kosong dihapus.", row.ArchivePath);
+        }
+        else if (row.Status != CctvArchiveStatus.Kedaluwarsa || err != row.LastError)
+        {
+            await SetArsipAsync(ctx, row, CctvArchiveStatus.Kedaluwarsa, err, ct);
+        }
+    }
+
+    private static async Task SetArsipAsync(LokasiCtx ctx, CctvArchiveRow row, string status, string? err, CancellationToken ct)
+    {
+        await ctx.Store!.SetArchiveStatusAsync(row.ArchiveId, status, err, ct);
+        row.Status = status;
+        row.LastError = err;
+    }
+
+    // Satu peringatan per kunci sampai pesannya berubah (log tidak membanjiri tiap tick).
+    private readonly ConcurrentDictionary<string, string> _arsipWarn = new(StringComparer.OrdinalIgnoreCase);
+
+    private void WarnArsip(string key, string pesan)
+    {
+        if (_arsipWarn.TryGetValue(key, out var lama) && lama == pesan) return;
+        _arsipWarn[key] = pesan;
+        _logger.LogWarning("{Pesan}", pesan);
     }
 
     // ==================== bantuan ====================
@@ -480,6 +1095,7 @@ public class CctvQualitySyncHostedService : BackgroundService
         using var scope = _scopes.CreateScope();
         var targets = await scope.ServiceProvider.GetRequiredService<CctvCameraService>().GetSyncTargetsAsync(ct);
         var mtx = scope.ServiceProvider.GetRequiredService<CctvMediaMtxClient>();
+        var store = scope.ServiceProvider.GetRequiredService<CctvStorageService>();   // Prompt 103: arsip
 
         if (_dbErrorLogged)
         {
@@ -487,6 +1103,6 @@ public class CctvQualitySyncHostedService : BackgroundService
             _logger.LogInformation("Sinkron path kamera: daftar kamera terbaca kembali.");
         }
 
-        await _sync.RunTickAsync(mtx, targets, ct);
+        await _sync.RunTickAsync(mtx, targets, store, ct);
     }
 }

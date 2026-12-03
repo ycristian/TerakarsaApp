@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
+using TerakarsaApp.Shared.Cctv;
 
 namespace TerakarsaApp.API.Services;
 
@@ -30,7 +31,8 @@ public static class CctvMosaicRules
     };
 }
 
-public sealed record CctvMosaicSlot(int CameraId, string MtxPath, bool Online);
+// Prompt 102: Fisheye = pengaturan fisheye kamera (null = kamera biasa) -> kotaknya 5 arah lurus (v360).
+public sealed record CctvMosaicSlot(int CameraId, string MtxPath, bool Online, CctvFisheyeConfig? Fisheye = null);
 
 public sealed record CctvMosaicPlan(int Page, string Path, IReadOnlyList<int> Slots, string Command);
 
@@ -66,11 +68,11 @@ public class CctvMosaicService
         for (int start = 0, page = 0; start < cams.Count; start += per, page++)
         {
             var halaman = cams.Skip(start).Take(per).ToList();
-            var inputs = new List<string?>(per);
+            var inputs = new List<(string? Path, CctvFisheyeConfig? Fisheye)>(per);
             for (var k = 0; k < per; k++)
             {
                 var c = k < halaman.Count ? halaman[k] : null;
-                inputs.Add(c is { Online: true } && CctvPathRules.IsValidPath(c.MtxPath) ? c.MtxPath : null);
+                inputs.Add(c is { Online: true } && CctvPathRules.IsValidPath(c.MtxPath) ? (c.MtxPath, c.Fisheye) : (null, null));
             }
 
             // Nama = hash dari perintah ffmpeg lengkap (layout, kamera per kotak, encoder, opsi). Perintah berubah
@@ -193,13 +195,13 @@ public class CctvMosaicService
 
     // ffmpeg: N input (RTSP lokal MediaMTX, atau kotak hitam) -> scale/pad 640x360 -> xstack -> RTSP lokal.
     // Tanpa spasi di dalam satu argumen dan tanpa tanda kutip (runOnDemand MediaMTX di Windows).
-    private string Perintah(int cols, IReadOnlyList<string?> inputs, string nama)
+    private string Perintah(int cols, IReadOnlyList<(string? Path, CctvFisheyeConfig? Fisheye)> inputs, string nama)
     {
         var fps = Math.Clamp(_options.MosaicFps, 5, 30).ToString(CultureInfo.InvariantCulture);
         var rtsp = _options.MosaicRtspBaseUrl.TrimEnd('/');
         var sb = new StringBuilder(_options.MosaicFfmpeg).Append(" -hide_banner -loglevel error");
 
-        foreach (var path in inputs)
+        foreach (var (path, _) in inputs)
         {
             if (path is null)
                 sb.Append($" -re -f lavfi -i color=c=black:s={TileW}x{TileH}:r={fps}");
@@ -213,6 +215,13 @@ public class CctvMosaicService
         var f = new StringBuilder();
         for (var i = 0; i < inputs.Count; i++)
         {
+            // Prompt 102: kamera fisheye -> 5 arah lurus (2 + 3) pas 640x360, input tetap path kamera asli.
+            if (inputs[i].Path is not null && inputs[i].Fisheye is { } fe)
+            {
+                f.Append(CctvFisheyeFilter.Tile(fe, $"{i}:v", $"v{i}", i.ToString(CultureInfo.InvariantCulture), fps))
+                 .Append(';');
+                continue;
+            }
             f.Append($"[{i}:v]setpts=PTS-STARTPTS,scale={TileW}:{TileH}:force_original_aspect_ratio=decrease,")
              .Append($"pad={TileW}:{TileH}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}[v{i}];");
         }

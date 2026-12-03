@@ -11,6 +11,8 @@
 //   https://app.terakarsa.id. Kalau sinyal berhasil tapi ICE tidak pernah tersambung (browser di
 //   internet, tidak menjangkau server), tab ini diingat (sessionStorage) -> kamera berikutnya
 //   langsung HLS tanpa menunggu batas waktu WebRTC.
+// - Prompt 102: kamera fisheye -- kait ke cctvFisheye.js (pasang saat start / playClip, lepas saat stop /
+//   stopClip, interaktif saat kotak Live masuk layar penuh). Kamera biasa tidak tersentuh.
 window.cctvPlayer = (function () {
     'use strict';
 
@@ -285,7 +287,8 @@ window.cctvPlayer = (function () {
     // ke .NET lewat OnPlayerState(key, state) -- state: playing | retrying | nosignal | unsupported).
     // webrtcUrl (opsional): endpoint WHEP -- proxy API (api/cctv/whep/{path}) atau MediaMTX
     // langsung (dev); token ?t= ditambahkan di sini. Dicoba dulu, gagal = HLS lewat url proxy.
-    function start(videoId, url, token, dotnet, key, webrtcUrl) {
+    // fisheye (opsional, Prompt 102): pengaturan fisheye kamera -> diluruskan 5 arah (cctvFisheye.js).
+    function start(videoId, url, token, dotnet, key, webrtcUrl, fisheye) {
         stop(videoId);
         var useRtc = !!webrtcUrl && typeof window.RTCPeerConnection === 'function' && !rtcUnreachable();
         var p = { id: videoId, url: url, token: token, retries: 0, timer: null, hls: null,
@@ -294,6 +297,7 @@ window.cctvPlayer = (function () {
                   rtcAnswered: false, rtcIceOk: false,
                   pc: null, whepSession: null, rtcTimer: null, discTimer: null };
         players[videoId] = p;
+        feHook(videoId, fisheye, false);
         mulai(p);
     }
 
@@ -308,6 +312,27 @@ window.cctvPlayer = (function () {
         p.stopped = true;
         bersihkan(p);
         delete players[videoId];
+        feHook(videoId, null);
+    }
+
+    // ---------- Prompt 102: kait pelurusan fisheye (cctvFisheye.js) ----------
+    // cfg null = lepas. Halaman tanpa cctvFisheye.js -> tidak melakukan apa-apa.
+    function feHook(videoId, cfg, interactive) {
+        var fe = window.cctvFisheye;
+        if (!fe) return;
+        try {
+            if (cfg) fe.attach(videoId, cfg, { interactive: !!interactive });
+            else fe.detach(videoId);
+        } catch (e) { }
+        // stream kamera yang sedang layar penuh dimulai ulang / dilepas -> mode layar penuh disusun ulang
+        if (fsFisheyeId === videoId) fsFisheyeId = null;
+        var f = fsElement(), v = document.getElementById(videoId);
+        if (!interactive && f && v && f.contains(v)) zoomSyncFs();
+    }
+
+    function feVideoId(box) {
+        var v = box && box.querySelector('video');
+        return v && v.id && window.cctvFisheye && window.cctvFisheye.has(v.id) ? v.id : null;
     }
 
     function stopAll() {
@@ -404,7 +429,8 @@ window.cctvPlayer = (function () {
 
     // ---------- rekaman (Prompt 93-94): <video src> progresif, token di query ----------
     // Satu potongan rekaman = satu URL fMP4/MP4 dari rute playback proxy API.
-    function playClip(videoId, url, dotnet, key, startAtSec, rate) {
+    // fisheye (opsional, Prompt 102): rekaman kamera fisheye -> 5 arah, interaktif (klik / seret / zoom).
+    function playClip(videoId, url, dotnet, key, startAtSec, rate, fisheye) {
         var v = document.getElementById(videoId);
         if (!v) return;
         stop(videoId);
@@ -418,6 +444,7 @@ window.cctvPlayer = (function () {
             if (rate) v.playbackRate = rate;
         };
         v.src = url;
+        feHook(videoId, fisheye, true);
         var pr = v.play();
         if (pr && pr.catch) pr.catch(function () { });
     }
@@ -475,6 +502,7 @@ window.cctvPlayer = (function () {
         try { v.pause(); } catch (e) { }
         v.removeAttribute('src');
         try { v.load(); } catch (e) { }
+        feHook(videoId, null);
     }
 
     // Unduh lewat <a download> -- URL proxy API sudah membawa token ?t= dan
@@ -511,6 +539,7 @@ window.cctvPlayer = (function () {
     var SWIPE_MIN = 60;         // px; usap (layar sentuh) minimal sejauh ini
     var SWIPE_RATIO = 2;        // usap = gerak mendatar >= 2x gerak tegak
     var fsZoom = null;          // instance zoom milik kotak yang sedang layar penuh (Live)
+    var fsFisheyeId = null;     // Prompt 102: id <video> fisheye yang sedang layar penuh (interaktif)
     var pinned = {};            // elementId -> instance zoom permanen (Playback)
     var suppressClick = false;
 
@@ -625,6 +654,7 @@ window.cctvPlayer = (function () {
 
     function zoomOnDown(z, e) {
         if (e.button !== 0 || e.target.closest('.cc-zoom-ui, .cc-fsnav')) return;
+        if (z.box.classList.contains('cc-fe-on')) return;   // Prompt 102: fisheye memakai seret / zoom sendiri
         var p = zoomPoint(z, e);
         z.drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, id: e.pointerId, touch: e.pointerType === 'touch' };
         try { z.box.setPointerCapture(e.pointerId); } catch (err) { }
@@ -687,6 +717,7 @@ window.cctvPlayer = (function () {
     }
 
     function zoomOnWheel(z, e) {
+        if (z.box.classList.contains('cc-fe-on')) return;   // Prompt 102
         e.preventDefault();
         var f = e.deltaY < 0 ? 1.25 : 1 / 1.25;
         var ns = Math.min(ZOOM_MAX, Math.max(1, z.s * f));
@@ -708,7 +739,22 @@ window.cctvPlayer = (function () {
         var f = fsElement();
         var box = f && f.classList && f.classList.contains('cc-video') && !f.dataset.ccZoomPinned ? f : null;
         if (fsZoom && fsZoom.box !== box) { zoomDestroy(fsZoom); fsZoom = null; }
-        if (box && !fsZoom) {
+        // Prompt 102: kamera fisheye layar penuh -> 5 arah interaktif (klik potongan, seret, zoom), TANPA zoom kotak.
+        var feId = feVideoId(box);
+        if (fsFisheyeId && fsFisheyeId !== feId) {
+            try { window.cctvFisheye.setInteractive(fsFisheyeId, false); } catch (e) { }
+            fsFisheyeId = null;
+        }
+        if (feId && fsFisheyeId !== feId) {
+            fsFisheyeId = feId;
+            window.cctvFisheye.setInteractive(feId, true, {
+                onExit: function () { var pr = keluarFs(); if (pr && pr.catch) pr.catch(function () { }); },
+                hint: navRef
+                    ? 'Klik potongan untuk memperbesar · ← → ganti kamera · Esc keluar'
+                    : 'Klik potongan untuk memperbesar · Esc keluar'
+            });
+        }
+        if (box && !fsZoom && !feId) {
             fsZoom = zoomCreate(box, navRef
                 ? 'Seret kotak untuk zoom · ← → / usap ganti kamera · klik untuk keluar'
                 : 'Seret kotak untuk zoom · klik untuk keluar');

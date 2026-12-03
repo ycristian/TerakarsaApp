@@ -227,7 +227,8 @@
         await Task.Yield();
 
         await JS.InvokeVoidAsync("cctvPlayer.playClip", VideoId,
-            CctvApi.PlaybackUrl(token.Path, token.Token, ClipStart, ClipSeconds), selfRef, seq, 0, 1);
+            CctvApi.PlaybackUrl(token.Path, token.Token, ClipStart, ClipSeconds), selfRef, seq, 0, 1,
+            cam.Fisheye);   // Prompt 102: kamera 360 -> 5 arah lurus (null = kamera biasa)
     }
 
     [JSInvokable]

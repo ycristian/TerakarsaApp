@@ -98,7 +98,8 @@ public class CctvTvDeviceController : ControllerBase
                     Path = c.MtxPath,
                     // Server rekaman tidak terjangkau -> status tidak diketahui -> tetap dicoba.
                     Online = !mtx.Reachable || p is { Ready: true },
-                    VideoCodec = p?.VideoCodec
+                    VideoCodec = p?.VideoCodec,
+                    Fisheye = c.Fisheye   // Prompt 102
                 };
             }).ToList();
 
@@ -182,7 +183,7 @@ public class CctvTvDeviceController : ControllerBase
 
         var siap = new HashSet<string>(mtx.Paths.Where(p => p.Ready).Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
         var slots = row.Cameras
-            .Select(c => new CctvMosaicSlot(c.CameraId, c.MtxPath, !mtx.Reachable || siap.Contains(c.MtxPath)))
+            .Select(c => new CctvMosaicSlot(c.CameraId, c.MtxPath, !mtx.Reachable || siap.Contains(c.MtxPath), c.Fisheye))
             .ToList();
         return _mosaic.Plan(row.Layout, slots);
     }

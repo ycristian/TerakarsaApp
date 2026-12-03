@@ -13,6 +13,9 @@ namespace TerakarsaApp.API.Controllers;
 // Prompt 93: playback rekaman lewat server playback MediaMTX (port 9996 di 127.0.0.1).
 // TANPA JWT (dipakai <video src> & unduhan) -- wajib token stream (?t=) untuk {path},
 // sama dengan Prompt 92. API TIDAK PERNAH membaca D:\rekaman langsung; tidak ada fitur hapus.
+// Prompt 103: rekaman lama kamera yang pindah lokasi dilayani MediaMTX lewat path arsip ("<path>_arsip<N>").
+// list / range menggabungkan path kamera + semua path arsip aktifnya; get / download memilih path yang punya
+// rekaman pada waktu mulai. Token tetap untuk path kamera; nama path arsip TIDAK PERNAH dikirim ke browser.
 [ApiController]
 [Route("api/cctv/playback")]
 [AllowAnonymous]
@@ -26,15 +29,17 @@ public class CctvPlaybackController : ControllerBase
     private readonly CctvProxyService _proxy;
     private readonly CctvMediaMtxClient _mtx;
     private readonly CctvCameraService _cameras;
+    private readonly CctvStorageService _storage;   // Prompt 103: path arsip
     private readonly CctvOptions _options;
 
     public CctvPlaybackController(CctvStreamTokenService tokens, CctvProxyService proxy, CctvMediaMtxClient mtx,
-        CctvCameraService cameras, IOptions<CctvOptions> options)
+        CctvCameraService cameras, CctvStorageService storage, IOptions<CctvOptions> options)
     {
         _tokens = tokens;
         _proxy = proxy;
         _mtx = mtx;
         _cameras = cameras;
+        _storage = storage;
         _options = options.Value;
     }
 
@@ -52,10 +57,10 @@ public class CctvPlaybackController : ControllerBase
         var dayStart = new DateTimeOffset(d.ToDateTime(TimeOnly.MinValue), CctvTime.Wib);
         var dayEnd = dayStart.AddDays(1);
 
-        var (reachable, spans) = await _mtx.ListRecordingsAsync(path, dayStart, dayEnd, ct);
+        var (reachable, perPath) = await RekamanSemuaAsync(path, dayStart, dayEnd, ct);
         if (!reachable) return StatusCode(StatusCodes.Status502BadGateway, "Server rekaman tidak terjangkau.");
 
-        return Ok(Gabung(spans, dayStart, dayEnd));
+        return Ok(Gabung(perPath.SelectMany(p => p.Spans).ToList(), dayStart, dayEnd));
     }
 
     // Rekaman paling lama / paling baru yang masih ada (teks "Rekaman paling lama: ...").
@@ -65,8 +70,9 @@ public class CctvPlaybackController : ControllerBase
         var cek = Cek(path, token);
         if (cek is not null) return cek;
 
-        var (reachable, spans) = await _mtx.ListRecordingsAsync(path, null, null, ct);
+        var (reachable, perPath) = await RekamanSemuaAsync(path, null, null, ct);
         if (!reachable) return StatusCode(StatusCodes.Status502BadGateway, "Server rekaman tidak terjangkau.");
+        var spans = perPath.SelectMany(p => p.Spans).ToList();
 
         return Ok(new CctvRecordingRangeDto
         {
@@ -105,7 +111,10 @@ public class CctvPlaybackController : ControllerBase
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out var mulai))
             return BadRequest("Waktu mulai wajib ISO8601 dengan offset, mis. 2026-11-16T14:32:00+07:00.");
 
-        var target = $"{_options.MtxPlaybackBaseUrl.TrimEnd('/')}/get?path={Uri.EscapeDataString(path)}"
+        // Prompt 103: path kamera atau path arsip yang punya rekaman pada waktu mulai (hanya di server).
+        var sumber = await PilihPathAsync(path, mulai, duration.Value, HttpContext.RequestAborted);
+
+        var target = $"{_options.MtxPlaybackBaseUrl.TrimEnd('/')}/get?path={Uri.EscapeDataString(sumber)}"
                      + $"&start={Uri.EscapeDataString(CctvTime.ToRfc3339(mulai))}"
                      + $"&duration={duration.Value.ToString(CultureInfo.InvariantCulture)}"
                      + (unduh ? "&format=mp4" : string.Empty);
@@ -143,6 +152,46 @@ public class CctvPlaybackController : ControllerBase
             });
 
         return new EmptyResult();
+    }
+
+    // Prompt 103: path arsip aktif untuk path kamera (DB). Gagal baca DB -> tanpa arsip (playback kamera tetap jalan).
+    private async Task<List<string>> ArsipAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            return await _storage.GetPlaybackArchivePathsAsync(path, ct);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException)
+        {
+            return new List<string>();
+        }
+    }
+
+    // Rentang rekaman path kamera + semua path arsipnya. Reachable mengikuti path kamera; path arsip yang
+    // gagal dibaca dilewati.
+    private async Task<(bool Reachable, List<(string Path, IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> Spans)> PerPath)>
+        RekamanSemuaAsync(string path, DateTimeOffset? start, DateTimeOffset? end, CancellationToken ct)
+    {
+        var semua = new List<string> { path };
+        semua.AddRange(await ArsipAsync(path, ct));
+
+        var hasil = await Task.WhenAll(semua.Select(p => _mtx.ListRecordingsAsync(p, start, end, ct)));
+        if (!hasil[0].Reachable) return (false, new());
+
+        var perPath = new List<(string, IReadOnlyList<(DateTimeOffset, DateTimeOffset)>)>();
+        for (var i = 0; i < semua.Count; i++)
+            if (hasil[i].Reachable) perPath.Add((semua[i], hasil[i].Spans));
+        return (true, perPath);
+    }
+
+    // get / download: tanpa arsip -> path kamera (tanpa panggilan tambahan, sama seperti sebelum Prompt 103).
+    private async Task<string> PilihPathAsync(string path, DateTimeOffset mulai, int durasi, CancellationToken ct)
+    {
+        var arsip = await ArsipAsync(path, ct);
+        if (arsip.Count == 0) return path;
+
+        var (reachable, perPath) = await RekamanSemuaAsync(path, mulai.AddSeconds(-1), mulai.AddSeconds(durasi), ct);
+        return reachable && perPath.Count > 0 ? CctvRecordPath.ChoosePath(mulai, perPath) : path;
     }
 
     private IActionResult? Cek(string path, string? token)

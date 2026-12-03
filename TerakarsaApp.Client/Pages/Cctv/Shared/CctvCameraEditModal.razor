@@ -1,6 +1,7 @@
 @using TerakarsaApp.Client.Services
 @using TerakarsaApp.Shared.Cctv
 @inject CctvApiService CctvApi
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthStateProvider
 
 @* Popup "Ubah kamera" dari grid Live. Field sama dengan form di halaman Kamera (tanpa Hapus --
    hapus/tambah kamera tetap di tab Kamera). Simpan = UpdateCamera + SetLinks, sama seperti Kamera. *@
@@ -69,6 +70,19 @@
 
             <CctvQualityField IdPrefix="ce" @bind-Value="form.RecordQuality" SyncStatus="@form.QualitySyncStatus" />
 
+            <CctvTranscodeField IdPrefix="ce" @bind-Value="form.TranscodeH264" VideoCodec="@form.VideoCodec" />
+
+            <CctvStorageField IdPrefix="ce" @bind-Value="form.StorageId" SavedValue="form.SavedStorageId"
+                              SavedName="@form.SavedStorageName" CanEdit="bolehKode" Options="storageOptions"
+                              SyncStatus="@form.QualitySyncStatus" />
+
+            <CctvRetentionField IdPrefix="ce" @bind-Value="form.RetentionDays" SavedValue="form.SavedRetentionDays"
+                                DefaultHours="form.DefaultRetentionHours" CanEdit="bolehKode" Stats="form.Stats" />
+
+            <CctvLensField IdPrefix="ce" @bind-Value="form.LensType" CameraId="CameraId"
+                           SavedLensType="@form.SavedLensType" CameraName="@form.Name" Fisheye="form.Fisheye"
+                           FisheyeIsDefault="form.FisheyeIsDefault" OnFisheyeSaved="FisheyeTersimpan" />
+
             <div class="cc-field">
                 <span class="cc-label">Station / line yang terlihat di kamera ini</span>
                 @if (form.ResourceIds.Count > 0)
@@ -124,7 +138,7 @@
                 <span class="cc-grow"></span>
                 <button type="button" class="cc-btn" style="padding:0 18px" disabled="@isSaving" @onclick="Batal">Batal</button>
                 <button type="button" class="cc-btn cc-btn-p" style="padding:0 18px" disabled="@isSaving" @onclick="Simpan">
-                    @(isSaving ? "Menyimpan..." : "Simpan")
+                    @(isSaving ? "Menyimpan..." : confirmStorage ? "Ya, simpan" : "Simpan")
                 </button>
             </div>
         }
@@ -150,6 +164,23 @@
         public string? Note { get; set; }
         public string RecordQuality { get; set; } = CctvRecordQuality.Sub;
         public string? QualitySyncStatus { get; set; }
+        // Prompt 102
+        public string LensType { get; set; } = CctvLensType.Normal;
+        public string? SavedLensType { get; set; }
+        public CctvFisheyeConfig? Fisheye { get; set; }
+        public bool FisheyeIsDefault { get; set; } = true;
+        // Prompt 103: 0 = bawaan server
+        public int StorageId { get; set; }
+        public int SavedStorageId { get; set; }
+        public string? SavedStorageName { get; set; }
+        // Tambahan A: 0 = bawaan server
+        public int RetentionDays { get; set; }
+        public int SavedRetentionDays { get; set; }
+        public double? DefaultRetentionHours { get; set; }
+        public CctvRecordingStatsDto? Stats { get; set; }
+        // Prompt 105
+        public bool TranscodeH264 { get; set; }
+        public string? VideoCodec { get; set; }
         public List<int> ResourceIds { get; set; } = new();
         public List<int> DivisionIds { get; set; } = new();
     }
@@ -160,9 +191,17 @@
     private string? formError;
     private bool isSaving;
     private bool loadFailed;
+    // Prompt 103
+    private bool bolehKode;
+    private bool confirmStorage;
+    private List<CctvStorageOptionDto> storageOptions = new();
 
     protected override async Task OnInitializedAsync()
     {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        bolehKode = state.User.HasClaim("module", "CCTV_KODE");
+        if (bolehKode) storageOptions = await CctvApi.GetStorageOptionsAsync();
+
         var lookupTask = CctvApi.GetLookupAsync();
         var d = await CctvApi.GetCameraAsync(CameraId);
         var lookup = await lookupTask;
@@ -188,6 +227,19 @@
             Note = d.Note,
             RecordQuality = d.RecordQuality,
             QualitySyncStatus = d.QualitySyncStatus,
+            LensType = d.LensType,
+            SavedLensType = d.LensType,
+            Fisheye = d.Fisheye,
+            FisheyeIsDefault = d.FisheyeIsDefault,
+            StorageId = d.StorageId ?? 0,
+            SavedStorageId = d.StorageId ?? 0,
+            SavedStorageName = d.StorageName,
+            RetentionDays = d.RetentionDays ?? 0,
+            SavedRetentionDays = d.RetentionDays ?? 0,
+            DefaultRetentionHours = d.DefaultRetentionHours,
+            Stats = d.Stats,
+            TranscodeH264 = d.TranscodeH264,
+            VideoCodec = d.VideoCodec,
             ResourceIds = d.Links.Where(l => l.ResourceId.HasValue).Select(l => l.ResourceId!.Value).ToList(),
             DivisionIds = d.Links.Where(l => l.DivisionId.HasValue).Select(l => l.DivisionId!.Value).ToList()
         };
@@ -207,10 +259,21 @@
         if (form is not null && id > 0 && !form.DivisionIds.Contains(id)) form.DivisionIds.Add(id);
     }
 
+    // Prompt 102: arah 5 potongan sudah tersimpan langsung -> Live tetap memuat ulang walau form dibatalkan.
+    private bool fisheyeSaved;
+
+    private void FisheyeTersimpan(CctvFisheyeConfig cfg)
+    {
+        if (form is null) return;
+        form.Fisheye = cfg;
+        form.FisheyeIsDefault = CctvFisheye.IsDefault(cfg);
+        fisheyeSaved = true;
+    }
+
     private async Task Batal()
     {
         if (isSaving) return;
-        await OnClose.InvokeAsync(false);
+        await OnClose.InvokeAsync(fisheyeSaved);
     }
 
     private async Task Simpan()
@@ -223,6 +286,24 @@
             formError = "Nama kamera wajib diisi.";
             return;
         }
+
+        // Prompt 103: pindah lokasi rekaman -> konfirmasi dulu (klik Simpan kedua kali).
+        // Tambahan A: memendekkan masa simpan juga wajib konfirmasi (rekaman lama terhapus permanen).
+        if (bolehKode && !confirmStorage)
+        {
+            var pesan = new List<string>();
+            if (form.StorageId != form.SavedStorageId)
+                pesan.Add("Lokasi rekaman berubah: kamera putus beberapa detik lalu merekam di lokasi baru. Rekaman lama tetap bisa diputar sampai masa simpannya habis.");
+            if (CctvRetentionField.IsShortening(form.RetentionDays, form.SavedRetentionDays, form.DefaultRetentionHours))
+                pesan.Add($"Rekaman {form.MtxPath} yang lebih tua dari {CctvRetention.Text(CctvRetention.EffectiveHours(form.RetentionDays, form.DefaultRetentionHours))} akan dihapus permanen.");
+            if (pesan.Count > 0)
+            {
+                confirmStorage = true;
+                formError = string.Join(" ", pesan) + " Klik \"Ya, simpan\" untuk lanjut.";
+                return;
+            }
+        }
+        confirmStorage = false;
 
         isSaving = true;
         try
@@ -237,8 +318,12 @@
                 SortOrder = form.SortOrder,
                 IsVisible = form.IsVisible,
                 Note = form.Note,
-                RecordQuality = form.RecordQuality
+                RecordQuality = form.RecordQuality,
+                LensType = form.LensType,   // Prompt 102
+                TranscodeH264 = form.TranscodeH264   // Prompt 105
             };
+            if (bolehKode) req.StorageId = form.StorageId;   // Prompt 103
+            if (bolehKode) req.RetentionDays = form.RetentionDays;   // Tambahan A
             form.Source.ApplyTo(req);
             var (ok, err, _) = await CctvApi.UpdateCameraAsync(CameraId, req);
             if (!ok)

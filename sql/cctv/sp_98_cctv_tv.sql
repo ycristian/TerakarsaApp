@@ -15,6 +15,7 @@
    Pesan yang dibedakan API memakai prefix DITOLAK| (lihat CLAUDE.md).
    Jalankan sql/cctv/alter_98_cctv_tv.sql lalu alter_98b_cctv_tv_options.sql lebih dulu
    (kolom preload_next, stream_mode, layout 1X2), dan alter_100_cctv_tv_mosaic.sql (kolom mosaic).
+   Prompt 102: SIS_Tv_State result set 2 ikut LensType + FisheyeJson (alter_102_cctv_fisheye.sql dulu).
    Idempotent: CREATE OR ALTER.
    ============================================================= */
 
@@ -556,19 +557,22 @@ BEGIN
     WHERE t.tv_id = @id;
 
     IF @status = 'APPROVED' AND @all = 1
-        SELECT c.camera_id AS CameraId, c.name AS Name, c.area AS Area, c.mtx_path AS MtxPath
+        SELECT c.camera_id AS CameraId, c.name AS Name, c.area AS Area, c.mtx_path AS MtxPath,
+               c.lens_type AS LensType, c.fisheye_json AS FisheyeJson   -- Prompt 102
         FROM cctv.cameras c
         WHERE c.deleted_at IS NULL AND c.is_visible = 1
         ORDER BY c.sort_order, c.name;
     ELSE IF @status = 'APPROVED'
-        SELECT c.camera_id AS CameraId, c.name AS Name, c.area AS Area, c.mtx_path AS MtxPath
+        SELECT c.camera_id AS CameraId, c.name AS Name, c.area AS Area, c.mtx_path AS MtxPath,
+               c.lens_type AS LensType, c.fisheye_json AS FisheyeJson   -- Prompt 102
         FROM cctv.tv_device_cameras dc
         JOIN cctv.cameras c ON c.camera_id = dc.camera_id AND c.deleted_at IS NULL AND c.is_visible = 1
         WHERE dc.tv_id = @id AND dc.deleted_at IS NULL
         ORDER BY dc.sort_order, c.sort_order, c.name;
     ELSE
         SELECT CAST(NULL AS INT) AS CameraId, CAST(NULL AS NVARCHAR(100)) AS Name,
-               CAST(NULL AS NVARCHAR(50)) AS Area, CAST(NULL AS NVARCHAR(50)) AS MtxPath
+               CAST(NULL AS NVARCHAR(50)) AS Area, CAST(NULL AS NVARCHAR(50)) AS MtxPath,
+               CAST(NULL AS VARCHAR(10)) AS LensType, CAST(NULL AS NVARCHAR(MAX)) AS FisheyeJson
         WHERE 1 = 0;
 END
 GO
